@@ -8,6 +8,9 @@ import 'models.dart';
 import 'session_detail.dart';
 import 'theme.dart';
 
+const _colStyle =
+    TextStyle(fontSize: 11, color: MolanTheme.textDim, fontWeight: FontWeight.w500);
+
 /// 工作台：上半是筛选条，下面是「请求列表 + 会话详情」的分栏，布局对齐 Reqable。
 class WorkbenchPage extends StatefulWidget {
   const WorkbenchPage({
@@ -190,12 +193,12 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
         ),
         child: Row(
           children: [
-            const SizedBox(width: 58, child: _col('方法')),
-            const SizedBox(width: 48, child: _col('状态码')),
-            const Expanded(child: _col('地址')),
-            const SizedBox(width: 66, child: _col('大小')),
-            const SizedBox(width: 66, child: _col('时间')),
-            const SizedBox(width: 44, child: _col('协议')),
+            const SizedBox(width: 58, child: Text('方法', style: _colStyle)),
+            const SizedBox(width: 48, child: Text('状态码', style: _colStyle)),
+            const Expanded(child: Text('地址', style: _colStyle)),
+            const SizedBox(width: 66, child: Text('大小', style: _colStyle)),
+            const SizedBox(width: 66, child: Text('时间', style: _colStyle)),
+            const SizedBox(width: 44, child: Text('协议', style: _colStyle)),
           ],
         ),
       );
@@ -250,9 +253,6 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
       ),
     );
   }
-
-  static Widget _col(String text) => Text(text,
-      style: const TextStyle(fontSize: 11, color: MolanTheme.textDim, fontWeight: FontWeight.w500));
 
   Color _methodColor(String m) {
     switch (m.toUpperCase()) {
