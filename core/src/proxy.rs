@@ -174,7 +174,36 @@ impl Proxy {
 
         let mut req_body = http1::read_body(client, &head).await.unwrap_or_default();
         let id = self.store.reserve_id();
-        let url = format!("{scheme}://{host}{path}");
+        let default_port = if scheme == "https" { 443 } else { 80 };
+        let url = if port == default_port {
+            format!("{scheme}://{host}{path}")
+        } else {
+            format!("{scheme}://{host}:{port}{path}")
+        };
+
+        // —— WebSocket：握手照抄过去，之后全双工透传 ——
+        let is_ws = head
+            .get("upgrade")
+            .map(|v| v.to_ascii_lowercase().contains("websocket"))
+            .unwrap_or(false);
+        if is_ws {
+            return self
+                .websocket(
+                    client,
+                    head,
+                    method,
+                    url,
+                    scheme,
+                    host,
+                    port,
+                    id,
+                    started,
+                    started_at,
+                    http_version,
+                    peer,
+                )
+                .await;
+        }
 
         // —— 重写 / Mock / 拦截规则（命中就不连上游）——
         let rule_effect = match rules::global().read() {
@@ -374,6 +403,125 @@ impl Proxy {
     }
 
     #[allow(clippy::too_many_arguments)]
+
+    #[allow(clippy::too_many_arguments)]
+    async fn websocket<W>(
+        &self,
+        client: &mut BufReader<W>,
+        head: Head,
+        method: String,
+        url: String,
+        scheme: &str,
+        host: &str,
+        port: u16,
+        id: u64,
+        started: Instant,
+        started_at: String,
+        http_version: String,
+        peer: &str,
+    ) -> Result<()>
+    where
+        W: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        let mut head = head;
+        head.remove("proxy-connection");
+        head.remove("proxy-authorization");
+        head.set("Host", &host_header(host, port, scheme));
+        head.set("Connection", "Upgrade");
+        head.set("Upgrade", "websocket");
+
+        let upstream = tokio::time::timeout(
+            Duration::from_secs(15),
+            TcpStream::connect((host, port)),
+        )
+        .await
+        .map_err(|_| anyhow!("连接上游超时 {host}:{port}"))?
+        .with_context(|| format!("连接上游失败 {host}:{port}"))?;
+
+        let outcome: Result<(Head, Vec<u8>, u64)> = if scheme == "https" {
+            let connector = TlsConnector::from(self.client_config.clone());
+            let name = ServerName::try_from(host.to_string())
+                .map_err(|_| anyhow!("非法域名 {host}"))?;
+            let mut tls = connector.connect(name, upstream).await.context("上游 TLS 握手失败")?;
+            http1::write_head(&mut tls, &head.line, &head.headers).await?;
+            tls.flush().await?;
+            let mut r = BufReader::new(tls);
+            let resp = http1::read_head(&mut r).await?.ok_or_else(|| anyhow!("上游没有返回"))?;
+            let leftover = r.buffer().to_vec();
+            let mut stream = r.into_inner();
+            client.write_all(render_head(&resp).as_bytes()).await?;
+            if !leftover.is_empty() {
+                client.write_all(&leftover).await?;
+            }
+            client.flush().await?;
+            let (a, b) = tokio::io::copy_bidirectional(client.get_mut(), &mut stream).await?;
+            let _ = stream.shutdown().await;
+            Ok((resp, leftover, a + b))
+        } else {
+            let mut plain = upstream;
+            http1::write_head(&mut plain, &head.line, &head.headers).await?;
+            plain.flush().await?;
+            let mut r = BufReader::new(plain);
+            let resp = http1::read_head(&mut r).await?.ok_or_else(|| anyhow!("上游没有返回"))?;
+            let leftover = r.buffer().to_vec();
+            let mut stream = r.into_inner();
+            client.write_all(render_head(&resp).as_bytes()).await?;
+            if !leftover.is_empty() {
+                client.write_all(&leftover).await?;
+            }
+            client.flush().await?;
+            let (a, b) = tokio::io::copy_bidirectional(client.get_mut(), &mut stream).await?;
+            let _ = stream.shutdown().await;
+            Ok((resp, leftover, a + b))
+        };
+
+        match outcome {
+            Ok((resp, _leftover, bytes)) => {
+                let status: u16 = resp
+                    .line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let reason = resp.line.splitn(3, ' ').nth(2).unwrap_or("").to_string();
+                println!("[ws] {method} {url} → {status}，双向 {} 字节", bytes);
+                self.store.push(Record {
+                    id,
+                    method,
+                    scheme: scheme.to_string(),
+                    host: host.to_string(),
+                    url,
+                    http_version,
+                    status,
+                    reason: format!("{reason} (WebSocket 透传 {bytes}B)"),
+                    request_headers: head.headers.clone(),
+                    response_headers: resp.headers.clone(),
+                    request_body: describe_body(b"", "", 0),
+                    response_body: describe_body(b"", "", 0),
+                    started_at,
+                    duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    tls: scheme == "https",
+                    client: peer.to_string(),
+                    error: None,
+                });
+                Ok(())
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                eprintln!("[ws] {method} {url} 失败: {msg}");
+                let body = msg.as_bytes();
+                let resp = format!(
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                    body.len()
+                );
+                client.write_all(resp.as_bytes()).await?;
+                client.write_all(body).await?;
+                client.flush().await?;
+                Ok(())
+            }
+        }
+    }
+
     async fn exchange(
         &self,
         upstream: TcpStream,
@@ -410,6 +558,20 @@ impl Proxy {
             read_exchange(&mut plain).await
         }
     }
+}
+
+fn render_head(h: &Head) -> String {
+    let mut out = String::with_capacity(256);
+    out.push_str(&h.line);
+    out.push_str("\r\n");
+    for (k, v) in &h.headers {
+        out.push_str(k);
+        out.push_str(": ");
+        out.push_str(v);
+        out.push_str("\r\n");
+    }
+    out.push_str("\r\n");
+    out
 }
 
 async fn read_exchange<S>(stream: &mut S) -> Result<(Head, Vec<u8>)>

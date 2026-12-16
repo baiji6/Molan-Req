@@ -80,3 +80,15 @@ curl -s -X POST "http://127.0.0.1:9091/api/pending/resume?id=1&action=abort&stat
 ```
 
 实跑验证：请求被挂起后 `/api/pending` 里能看到 id=1 与它的头，`resume` 一发，curl 立刻拿到 `status=200`，记录列表里就是正常那条。
+
+## WebSocket 透传
+
+带 `Upgrade: websocket` 的请求走单独分支：握手头照抄给上游，拿到 `101` 后把响应头（和可能已经在缓冲区里的首帧）回给客户端，
+然后用 `copy_bidirectional` 全双工透传。记录里能看到握手的状态和双向字节数：
+
+```
+GET http://127.0.0.1:9977/ws  101  Switching Protocols (WebSocket 透传 9B)
+```
+
+实跑：本地起了个 101 握手 + echo 的服务端，客户端经代理握手拿到 `101 Switching Protocols`，发 `ping` 收 `pong:ping`，记录正常入库。
+注意：帧本身是透传的，还没有做逐帧解析（opcode / payload 拆解）。
