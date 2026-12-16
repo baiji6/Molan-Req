@@ -74,8 +74,10 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 
 | 平台 | 状态 |
 | --- | --- |
-| Linux 桌面 | Dart 代码同源；本轮沙箱未装 Flutter SDK，未实跑 `flutter build linux` |
-| Windows / macOS 桌面 | 同上，需在对应系统上 `flutter create` 后构建 |
-| Android | 需 Android SDK + JDK，本轮未构建；VPN 拦截未实现 |
-| iOS | 与 Android 同一套 Dart 代码；需要 macOS + Xcode |
-| HarmonyOS | 官方 Flutter 不支持，需 OpenHarmony SIG 的 `flutter_flutter` 分支，详见 `docs/platforms.md` |
+| Rust 核心 | ✅ 实跑：HTTPS 解密、HAR 导出、`cargo test` 5/5 |
+| Flutter 代码（全部平台） | ✅ `flutter analyze` 无 error、`flutter test` 8/8、`flutter build bundle --release` 通过（Flutter 3.50.3 / Dart 3.14.3） |
+| Linux 桌面 | ⚠️ `flutter build linux` 卡在系统依赖：CMake 找不到 Ninja、无 C++ 编译器（本环境 apt 源 403，装不上 clang/ninja/libgtk-3-dev） |
+| Windows / macOS 桌面 | ⚠️ 需在对应系统上 `scripts/bootstrap_platforms.sh` 后构建 |
+| Android | ⚠️ 需 Android SDK + JDK；VPN 拦截未实现 |
+| iOS | ⚠️ 与 Android 同一套 Dart 代码；需 macOS + Xcode |
+| HarmonyOS | ❌ 官方 Flutter 不支持，需 OpenHarmony SIG 的 `flutter_flutter` 分支，详见 `docs/platforms.md` |

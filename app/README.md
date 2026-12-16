@@ -1,17 +1,11 @@
-# rea_cross
+# rea-cross 客户端
 
-A new Flutter project.
+Flutter 端，一套 Dart 代码覆盖 Android / iOS / Windows / macOS / Linux。
 
-## Getting Started
+```bash
+flutter pub get
+../scripts/bootstrap_platforms.sh   # 首次生成各平台脚手架
+flutter run -d linux
+```
 
-This project is a starting point for a Flutter application.
-
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+界面默认连本机 Rust 核心 `http://127.0.0.1:9091`。真机调试时把地址换成宿主机 IP。
