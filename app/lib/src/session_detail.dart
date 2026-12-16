@@ -1,14 +1,16 @@
 import 'package:flutter/material.dart';
 
+import 'api.dart';
 import 'highlight.dart';
 import 'models.dart';
 import 'theme.dart';
 
 /// 会话详情：按 Reqable 的 Tab 组织（总览 / 参数 / 头部 / 数据 / Cookie / Set-Cookie / 原始）。
 class SessionDetail extends StatefulWidget {
-  const SessionDetail({super.key, required this.record});
+  const SessionDetail({super.key, required this.record, this.api});
 
   final CaptureRecord record;
+  final CoreApi? api;
 
   @override
   State<SessionDetail> createState() => _SessionDetailState();
@@ -16,6 +18,71 @@ class SessionDetail extends StatefulWidget {
 
 class _SessionDetailState extends State<SessionDetail> {
   String _tab = '总览';
+  late final CoreApi _api = widget.api ?? CoreApi();
+  final _note = TextEditingController();
+  List<RewriteRule> _rules = const [];
+  String _noteStatus = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadNote();
+    _loadRules();
+  }
+
+  @override
+  void dispose() {
+    _note.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadNote() async {
+    try {
+      final body = await _api.notes();
+      final map = (body['notes'] as Map?)?.cast<String, dynamic>() ?? const {};
+      final text = '${map['${widget.record.id}'] ?? ''}';
+      if (!mounted) return;
+      setState(() => _note.text = text == 'null' ? '' : text);
+    } catch (_) {
+      // 备注读不到不影响其他 Tab
+    }
+  }
+
+  Future<void> _loadRules() async {
+    try {
+      final body = await _api.rules();
+      final list = (body['rules'] as List? ?? const [])
+          .map((e) => RewriteRule.fromJson((e as Map).cast<String, dynamic>()))
+          .toList();
+      if (!mounted) return;
+      setState(() => _rules = list);
+    } catch (_) {
+      // 规则读不到就显示未命中
+    }
+  }
+
+  Future<void> _saveNote() async {
+    try {
+      await _api.saveNote(widget.record.id, _note.text);
+      if (mounted) setState(() => _noteStatus = '已保存');
+    } catch (e) {
+      if (mounted) setState(() => _noteStatus = '保存失败：$e');
+    }
+  }
+
+  List<RewriteRule> get _matchedRules => _rules.where((r) {
+        if (!r.enabled) return false;
+        if (r.method != null &&
+            r.method!.isNotEmpty &&
+            r.method!.toUpperCase() != widget.record.method.toUpperCase()) {
+          return false;
+        }
+        try {
+          return RegExp(r.url).hasMatch(widget.record.url);
+        } catch (_) {
+          return false;
+        }
+      }).toList();
 
   @override
   void didUpdateWidget(covariant SessionDetail oldWidget) {
@@ -35,6 +102,8 @@ class _SessionDetailState extends State<SessionDetail> {
       '数据',
       if (reqCookie) 'Cookie',
       if (setCookie) 'Set-Cookie',
+      '拦截器',
+      '备注',
       '原始',
     ];
   }
@@ -107,6 +176,72 @@ class _SessionDetailState extends State<SessionDetail> {
           for (final e in r.responseHeaders.entries)
             if (e.key.toLowerCase() == 'set-cookie') MapEntry('Set-Cookie', e.value)
         ]);
+      case '备注':
+        return Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('这条请求的备注（存到核心的 notes.json）',
+                  style: TextStyle(fontSize: 11, color: MolanTheme.textDim)),
+              const SizedBox(height: 8),
+              Expanded(
+                child: TextField(
+                  controller: _note,
+                  maxLines: null,
+                  expands: true,
+                  style: const TextStyle(fontSize: 12),
+                  decoration: const InputDecoration(hintText: '写点什么，方便回头找'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(children: [
+                FilledButton(onPressed: _saveNote, child: const Text('保存备注')),
+                const SizedBox(width: 10),
+                Text(_noteStatus,
+                    style: const TextStyle(fontSize: 11, color: MolanTheme.mint)),
+              ]),
+            ],
+          ),
+        );
+      case '拦截器':
+        final matched = _matchedRules;
+        return ListView(
+          padding: const EdgeInsets.all(12),
+          children: [
+            Text(
+              matched.isEmpty
+                  ? '没有规则命中，这条请求直接走了上游'
+                  : '命中 ${matched.length} 条规则（按顺序执行）',
+              style: const TextStyle(fontSize: 12, color: MolanTheme.textDim),
+            ),
+            const SizedBox(height: 10),
+            for (var i = 0; i < matched.length; i++)
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: MolanTheme.inkSoft,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: MolanTheme.inkLine),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('${i + 1}. ${matched[i].name}',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 4),
+                    Text('${matched[i].method ?? "ANY"}  ${matched[i].url}',
+                        style: const TextStyle(
+                            fontSize: 11, fontFamily: 'monospace', color: MolanTheme.textDim)),
+                    const SizedBox(height: 4),
+                    Text(matched[i].summary,
+                        style: const TextStyle(fontSize: 11, color: MolanTheme.mint)),
+                  ],
+                ),
+              ),
+          ],
+        );
       case '原始':
         return _split(
           CodeView(source: _raw(r, true), lang: 'json', maxHeight: double.infinity),

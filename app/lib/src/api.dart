@@ -11,8 +11,9 @@ class CoreApi {
   final HttpClient _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 3);
 
-  Future<String> _read(String method, String path) async {
+  Future<String> _read(String method, String path, {String? body}) async {
     final req = await _client.openUrl(method, Uri.parse('$baseUrl$path'));
+    if (body != null) req.write(body);
     final resp = await req.close();
     return resp.transform(utf8.decoder).join();
   }
@@ -117,4 +118,10 @@ extension CoreApiExtra on CoreApi {
 
   Future<Map<String, dynamic>> allRecords({int limit = 500}) async =>
       jsonDecode(await _read('GET', '/api/records?since=0&limit=$limit')) as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> notes() async =>
+      jsonDecode(await _read('GET', '/api/notes')) as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> saveNote(int id, String text) async =>
+      jsonDecode(await _read('POST', '/api/notes?id=$id', body: text)) as Map<String, dynamic>;
 }

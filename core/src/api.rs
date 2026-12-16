@@ -367,6 +367,32 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
                 }
             }
         }
+        ("GET", "/api/notes") => {
+            let p = data_dir.join("notes.json");
+            let body = std::fs::read_to_string(&p).unwrap_or_else(|_| "{\"notes\":{}}".to_string());
+            (200, "application/json", body)
+        }
+        ("POST", "/api/notes") => {
+            let id: u64 = param("id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            let p = data_dir.join("notes.json");
+            let mut v: serde_json::Value = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_else(|| serde_json::json!({ "notes": {} }));
+            if !v.get("notes").map(|n| n.is_object()).unwrap_or(false) {
+                v = serde_json::json!({ "notes": {} });
+            }
+            if let Some(map) = v.get_mut("notes").and_then(|n| n.as_object_mut()) {
+                if text.is_empty() {
+                    map.remove(&id.to_string());
+                } else {
+                    map.insert(id.to_string(), serde_json::Value::String(text.clone()));
+                }
+            }
+            let _ = std::fs::write(&p, v.to_string());
+            (200, "application/json", serde_json::json!({ "ok": true, "id": id }).to_string())
+        }
         ("GET", "/api/collections") => {
             let p = data_dir.join("collections.json");
             let body = std::fs::read_to_string(&p)

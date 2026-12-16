@@ -37,6 +37,6 @@ class Home extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Shell(platformLabel: _platform, version: '0.7.2');
+    return Shell(platformLabel: _platform, version: '0.7.3');
   }
 }
