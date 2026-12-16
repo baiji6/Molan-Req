@@ -113,31 +113,7 @@ jobs:
       - name: 把 Node 与 Python 运行时放进 deb
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -e
-          RT=packaging/deb/usr/lib/molan-req/runtime
-          mkdir -p "$RT"
-          # Node：把整个安装目录搬进去（node 是自包含的）
-          NODE_DIR="$(dirname "$(dirname "$(command -v node)")")"
-          cp -a "$NODE_DIR" "$RT/node"
-          echo "node -> $("$RT/node/bin/node" --version)"
-          # Python：用 python-build-standalone 的可重定位构建
-          # 用 JSON 解析挑版本号最大的可重定位构建，避免正则转义踩坑
-          URL=$(curl -sSL -H "Authorization: Bearer $GH_TOKEN" \
-            https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest \
-            | python3 -c "import json,re,sys
-d=json.load(sys.stdin); c=[]
-for a in d.get('assets',[]):
-    m=re.match(r'cpython-(\\d+\\.\\d+\\.\\d+)\\+(\\d+)-x86_64-unknown-linux-gnu-install_only\\.tar\\.gz$', a['name'])
-    if m: c.append((tuple(map(int,m.group(1).split('.'))), int(m.group(2)), a['browser_download_url']))
-c.sort(); print(c[-1][2] if c else '')")
-          test -n "$URL" || { echo "没找到 python-build-standalone 资产"; exit 1; }
-          curl -sSL "$URL" -o /tmp/py.tar.gz
-          mkdir -p "$RT/python"
-          tar -xzf /tmp/py.tar.gz -C "$RT/python" --strip-components=1
-          echo "python -> $("$RT/python/bin/python3" --version)"
-          du -sh "$RT"/*
-
+        run: bash scripts/fetch-runtimes.sh
       - name: 构建核心并打 deb
         run: |
           cd core && cargo build --release --locked
