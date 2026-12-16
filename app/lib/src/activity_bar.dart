@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'theme.dart';
 
 class ActivityItem {
-  const ActivityItem(this.id, this.icon, this.label, {this.shortcut = ''});
+  const ActivityItem(this.id, this.icon, this.label, [this.shortcut = '']);
   final String id;
   final IconData icon;
   final String label;

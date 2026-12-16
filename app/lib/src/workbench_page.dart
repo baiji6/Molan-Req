@@ -189,13 +189,13 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
           border: Border(bottom: BorderSide(color: MolanTheme.inkLine)),
         ),
         child: Row(
-          children: const [
-            SizedBox(width: 58, child: _col('方法')),
-            SizedBox(width: 48, child: _col('状态码')),
-            Expanded(child: _col('地址')),
-            SizedBox(width: 66, child: _col('大小')),
-            SizedBox(width: 66, child: _col('时间')),
-            SizedBox(width: 44, child: _col('协议')),
+          children: [
+            const SizedBox(width: 58, child: _col('方法')),
+            const SizedBox(width: 48, child: _col('状态码')),
+            const Expanded(child: _col('地址')),
+            const SizedBox(width: 66, child: _col('大小')),
+            const SizedBox(width: 66, child: _col('时间')),
+            const SizedBox(width: 44, child: _col('协议')),
           ],
         ),
       );
