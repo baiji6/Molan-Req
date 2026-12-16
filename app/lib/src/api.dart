@@ -100,4 +100,21 @@ extension CoreApiExtra on CoreApi {
   Future<void> clearAll() async => _read('POST', '/api/clear');
 
   Future<String> caPemText() => _read('GET', '/api/ca.pem');
+
+  Future<Map<String, dynamic>> send(Map<String, dynamic> req) => _postJson('/api/send', req);
+
+  Future<Map<String, dynamic>> collections() async =>
+      jsonDecode(await _read('GET', '/api/collections')) as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> saveCollections(Map<String, dynamic> value) =>
+      _postJson('/api/collections', value);
+
+  Future<Map<String, dynamic>> env() async =>
+      jsonDecode(await _read('GET', '/api/env')) as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> saveEnv(Map<String, dynamic> value) =>
+      _postJson('/api/env', value);
+
+  Future<Map<String, dynamic>> allRecords({int limit = 500}) async =>
+      jsonDecode(await _read('GET', '/api/records?since=0&limit=$limit')) as Map<String, dynamic>;
 }

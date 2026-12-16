@@ -86,6 +86,7 @@ class EditorTabs extends StatelessWidget {
             tooltip: '新建标签',
             icon: const Icon(Icons.add, size: 16),
             itemBuilder: (_) => const [
+              PopupMenuItem(value: 'rest', child: Text('REST API 调试')),
               PopupMenuItem(value: 'toolbox', child: Text('工具箱（F6）')),
               PopupMenuItem(value: 'rules', child: Text('重写规则')),
               PopupMenuItem(value: 'breakpoints', child: Text('断点队列')),

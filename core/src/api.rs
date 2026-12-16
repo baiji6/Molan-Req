@@ -281,6 +281,132 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
             }
         }
         ("GET", "/api/ca.pem") => (200, "application/x-pem-file", ca.ca_cert_pem.clone()),
+        ("POST", "/api/send") => {
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            let method = v
+                .get("method")
+                .and_then(|x| x.as_str())
+                .unwrap_or("GET")
+                .to_uppercase();
+            let url = v.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                (400, "application/json", serde_json::json!({ "ok": false, "error": "url 必须以 http:// 或 https:// 开头" }).to_string())
+            } else {
+                let body = v
+                    .get("body")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .as_bytes()
+                    .to_vec();
+                let headers: Vec<(String, String)> = v
+                    .get("headers")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|h| {
+                                let a = h.as_array()?;
+                                Some((
+                                    a.first()?.as_str()?.to_string(),
+                                    a.get(1)?.as_str()?.to_string(),
+                                ))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let scheme = url.split("://").next().unwrap_or("http").to_string();
+                let rest = url.splitn(2, "://").nth(1).unwrap_or("");
+                let host = rest.split('/').next().unwrap_or("").to_string();
+                let id = store.reserve_id();
+                let started_at = crate::record::now_iso();
+                let started = std::time::Instant::now();
+                match crate::net::request(&method, &url, &headers, &body).await {
+                    Ok(resp) => {
+                        let mime = resp.header("content-type").unwrap_or("").to_string();
+                        let ms = started.elapsed().as_secs_f64() * 1000.0;
+                        store.push(crate::record::Record {
+                            id,
+                            method: method.clone(),
+                            scheme: scheme.clone(),
+                            host: host.clone(),
+                            url: url.clone(),
+                            http_version: "HTTP/1.1".into(),
+                            status: resp.status,
+                            reason: String::new(),
+                            request_headers: headers.clone(),
+                            response_headers: resp.headers.clone(),
+                            request_body: crate::record::describe_body(&body, "", 64 * 1024),
+                            response_body: crate::record::describe_body(&resp.body, &mime, 64 * 1024),
+                            started_at,
+                            duration_ms: ms,
+                            tls: scheme == "https",
+                            client: "rest".into(),
+                            error: None,
+                        });
+                        (
+                            200,
+                            "application/json",
+                            serde_json::json!({
+                                "ok": true,
+                                "id": id,
+                                "status": resp.status,
+                                "headers": resp.headers,
+                                "mime": mime,
+                                "body": resp.text(),
+                                "bodyBase64": crate::net::base64(&resp.body),
+                                "durationMs": ms,
+                            })
+                            .to_string(),
+                        )
+                    }
+                    Err(e) => (
+                        200,
+                        "application/json",
+                        serde_json::json!({ "ok": false, "error": format!("{e:#}") }).to_string(),
+                    ),
+                }
+            }
+        }
+        ("GET", "/api/collections") => {
+            let p = data_dir.join("collections.json");
+            let body = std::fs::read_to_string(&p)
+                .unwrap_or_else(|_| "{\"collections\":[]}".to_string());
+            (200, "application/json", body)
+        }
+        ("POST", "/api/collections") => {
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(v) if v.get("collections").is_some() => {
+                    let _ = std::fs::write(data_dir.join("collections.json"), &text);
+                    (200, "application/json", serde_json::json!({ "ok": true }).to_string())
+                }
+                _ => (
+                    400,
+                    "application/json",
+                    serde_json::json!({ "ok": false, "error": "需要 {\"collections\": [...]}" }).to_string(),
+                ),
+            }
+        }
+        ("GET", "/api/env") => {
+            let p = data_dir.join("env.json");
+            let body = std::fs::read_to_string(&p)
+                .unwrap_or_else(|_| "{\"variables\":[]}".to_string());
+            (200, "application/json", body)
+        }
+        ("POST", "/api/env") => {
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(v) if v.get("variables").is_some() => {
+                    let _ = std::fs::write(data_dir.join("env.json"), &text);
+                    (200, "application/json", serde_json::json!({ "ok": true }).to_string())
+                }
+                _ => (
+                    400,
+                    "application/json",
+                    serde_json::json!({ "ok": false, "error": "需要 {\"variables\": [...]}" }).to_string(),
+                ),
+            }
+        }
         ("GET", "/api/rules") => {
             let body = match rules::global().read() {
                 Ok(set) => serde_json::to_string(&*set).unwrap_or_else(|_| "{\"rules\":[]}".into()),

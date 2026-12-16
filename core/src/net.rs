@@ -133,7 +133,13 @@ async fn read_resp<R: tokio::io::AsyncRead + Unpin>(r: &mut BufReader<R>) -> Res
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let body = if head.get("transfer-encoding").is_some() {
+    let body = if head
+        .get("transfer-encoding")
+        .map(|v| v.to_ascii_lowercase().contains("chunked"))
+        .unwrap_or(false)
+    {
+        dechunk(&http1::read_until_eof(r).await?)
+    } else if head.get("transfer-encoding").is_some() {
         http1::read_until_eof(r).await?
     } else {
         http1::read_body(r, &head).await.unwrap_or_default()
@@ -145,9 +151,41 @@ async fn read_resp<R: tokio::io::AsyncRead + Unpin>(r: &mut BufReader<R>) -> Res
     })
 }
 
+/// 把 chunked 传输编码拆成裸 body（REST 调试页面直接展示用）。
+fn dechunk(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        let rel = match raw[i..].windows(2).position(|w| w == b"\r\n") {
+            Some(p) => p,
+            None => break,
+        };
+        let line = String::from_utf8_lossy(&raw[i..i + rel]).to_string();
+        let size_hex = line.split(';').next().unwrap_or("").trim().to_string();
+        let size = match usize::from_str_radix(&size_hex, 16) {
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        i += rel + 2;
+        if size == 0 {
+            break;
+        }
+        let end = (i + size).min(raw.len());
+        out.extend_from_slice(&raw[i..end]);
+        i = end + 2;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunked_is_decoded() {
+        let raw = b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+        assert_eq!(dechunk(raw), b"hello world".to_vec());
+    }
 
     #[test]
     fn url_split() {

@@ -7,6 +7,11 @@ import 'settings_page.dart';
 import 'status_bar.dart';
 import 'theme.dart';
 import 'breakpoints_page.dart';
+import 'collections_page.dart';
+import 'device_page.dart';
+import 'env_page.dart';
+import 'history_page.dart';
+import 'rest_page.dart';
 import 'rules_page.dart';
 import 'toolbox_page.dart';
 import 'top_bar.dart';
@@ -77,10 +82,15 @@ class _ShellState extends State<Shell> {
       'toolbox': ('工具箱', Icons.build_outlined),
       'rules': ('重写规则', Icons.rule),
       'breakpoints': ('断点队列', Icons.pause_circle_outline),
+      'rest': ('REST API', Icons.send_outlined),
+      'collection': ('API 集合', Icons.folder_outlined),
+      'env': ('环境变量', Icons.tune),
+      'history': ('历史记录', Icons.history),
+      'device': ('设备', Icons.phone_iphone),
       'settings': ('设置', Icons.settings_outlined),
     };
     if (!meta.containsKey(id)) {
-      setState(() => _message = '「${_labelOf(id)}」还在复刻中，先看调试列表和工具箱');
+      setState(() => _message = '「${_labelOf(id)}」还没有对应页面');
       return;
     }
     final m = meta[id]!;
@@ -139,6 +149,16 @@ class _ShellState extends State<Shell> {
         return const RulesTab();
       case 'breakpoints':
         return const BreakpointsTab();
+      case 'rest':
+        return RestPage(api: _api);
+      case 'collection':
+        return CollectionsPage(api: _api);
+      case 'env':
+        return EnvPage(api: _api);
+      case 'history':
+        return HistoryPage(api: _api);
+      case 'device':
+        return DevicePage(proxyAddress: _address);
       case 'settings':
         return SettingsPage(api: _api, currentVersion: widget.version);
       default:
