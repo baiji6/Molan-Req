@@ -3,7 +3,8 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
-import 'src/traffic_page.dart';
+import 'src/shell.dart';
+import 'src/theme.dart';
 
 void main() => runApp(const ReaCrossApp());
 
@@ -13,12 +14,9 @@ class ReaCrossApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'rea-cross',
+      title: '墨澜 Molan-Req',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF4493F8),
-        useMaterial3: true,
-      ),
+      theme: MolanTheme.dark(),
       home: const Home(),
     );
   }
@@ -39,6 +37,6 @@ class Home extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return TrafficPage(platformLabel: _platform);
+    return Shell(platformLabel: _platform);
   }
 }

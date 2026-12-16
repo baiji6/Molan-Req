@@ -40,3 +40,43 @@ class CoreApi {
 
   void close() => _client.close();
 }
+
+/// 工具箱 / 保存 / 更新 / 运行时 这些新接口的薄封装。
+extension CoreApiExtra on CoreApi {
+  Future<Map<String, dynamic>> _postJson(String path, Map<String, dynamic> body) async {
+    final req = await _client.openUrl('POST', Uri.parse('$baseUrl$path'));
+    req.headers.contentType = ContentType.json;
+    req.write(jsonEncode(body));
+    final resp = await req.close();
+    final text = await resp.transform(utf8.decoder).join();
+    return jsonDecode(text) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> tool(Map<String, dynamic> req0) => _postJson('/api/tools', req0);
+
+  Future<Map<String, dynamic>> storageConfig() async =>
+      jsonDecode(await _read('GET', '/api/storage')) as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> setStorage(Map<String, dynamic> cfg) =>
+      _postJson('/api/storage', cfg);
+
+  Future<Map<String, dynamic>> saveSnapshot() => _postJson('/api/storage/save', const {});
+
+  Future<Map<String, dynamic>> loadSnapshot() => _postJson('/api/storage/load', const {});
+
+  Future<Map<String, dynamic>> checkUpdate(String current) async =>
+      jsonDecode(await _read('GET', '/api/update?current=$current')) as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> runtimes() async =>
+      jsonDecode(await _read('GET', '/api/runtimes')) as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> importCa(String pem) => _postJsonBytes('/api/ca/import', pem);
+
+  Future<Map<String, dynamic>> _postJsonBytes(String path, String body) async {
+    final req = await _client.openUrl('POST', Uri.parse('$baseUrl$path'));
+    req.write(body);
+    final resp = await req.close();
+    final text = await resp.transform(utf8.decoder).join();
+    return jsonDecode(text) as Map<String, dynamic>;
+  }
+}

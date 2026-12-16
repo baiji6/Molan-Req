@@ -18,6 +18,23 @@ jobs:
       - name: 单元测试
         run: cd core && cargo test --locked 2>&1 | tail -20
 
+  dart:
+    name: Flutter 分析与测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.3"
+          channel: stable
+          cache: true
+      - name: pub get
+        run: cd app && flutter pub get
+      - name: analyze
+        run: cd app && flutter analyze --no-fatal-infos
+      - name: test
+        run: cd app && flutter test
+
   android:
     name: Android APK（签名）
     runs-on: ubuntu-latest
@@ -79,6 +96,33 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev dpkg-dev
+      - name: 取最新 Node.js（LTS）
+        id: node
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - name: 把 Node 与 Python 运行时放进 deb
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          RT=packaging/deb/usr/lib/molan-req/runtime
+          mkdir -p "$RT"
+          # Node：把整个安装目录搬进去（node 是自包含的）
+          NODE_DIR="$(dirname "$(dirname "$(command -v node)")")"
+          cp -a "$NODE_DIR" "$RT/node"
+          echo "node -> $("$RT/node/bin/node" --version)"
+          # Python：用 python-build-standalone 的可重定位构建
+          URL=$(curl -sSL -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest \
+            | grep -o 'https://[^"]*cpython-3[^"]*x86_64-unknown-linux-gnu-install_only\.tar\.gz' | head -1)
+          echo "python url: $URL"
+          curl -sSL "$URL" -o /tmp/py.tar.gz
+          mkdir -p "$RT/python"
+          tar -xzf /tmp/py.tar.gz -C "$RT/python" --strip-components=1
+          echo "python -> $("$RT/python/bin/python3" --version)"
+          du -sh "$RT"/*
+
       - name: 构建核心并打 deb
         run: |
           cd core && cargo build --release --locked
