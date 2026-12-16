@@ -13,7 +13,11 @@ class CoreApi {
 
   Future<String> _read(String method, String path, {String? body}) async {
     final req = await _client.openUrl(method, Uri.parse('$baseUrl$path'));
-    if (body != null) req.write(body);
+    if (body != null) {
+      final bytes = utf8.encode(body);
+      req.contentLength = bytes.length;
+      req.add(bytes);
+    }
     final resp = await req.close();
     return resp.transform(utf8.decoder).join();
   }
@@ -47,7 +51,9 @@ extension CoreApiExtra on CoreApi {
   Future<Map<String, dynamic>> _postJson(String path, Map<String, dynamic> body) async {
     final req = await _client.openUrl('POST', Uri.parse('$baseUrl$path'));
     req.headers.contentType = ContentType.json;
-    req.write(jsonEncode(body));
+    final bytes = utf8.encode(jsonEncode(body));
+    req.contentLength = bytes.length;
+    req.add(bytes);
     final resp = await req.close();
     final text = await resp.transform(utf8.decoder).join();
     return jsonDecode(text) as Map<String, dynamic>;
@@ -75,7 +81,9 @@ extension CoreApiExtra on CoreApi {
 
   Future<Map<String, dynamic>> _postJsonBytes(String path, String body) async {
     final req = await _client.openUrl('POST', Uri.parse('$baseUrl$path'));
-    req.write(body);
+    final bytes = utf8.encode(body);
+    req.contentLength = bytes.length;
+    req.add(bytes);
     final resp = await req.close();
     final text = await resp.transform(utf8.decoder).join();
     return jsonDecode(text) as Map<String, dynamic>;
