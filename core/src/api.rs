@@ -367,6 +367,25 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
                 }
             }
         }
+        ("GET", "/api/prefs") => {
+            let p = data_dir.join("prefs.json");
+            let body = std::fs::read_to_string(&p).unwrap_or_else(|_| "{}".to_string());
+            (200, "application/json", body)
+        }
+        ("POST", "/api/prefs") => {
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(v) if v.is_object() => {
+                    let _ = std::fs::write(data_dir.join("prefs.json"), &text);
+                    (200, "application/json", serde_json::json!({ "ok": true }).to_string())
+                }
+                _ => (
+                    400,
+                    "application/json",
+                    serde_json::json!({ "ok": false, "error": "prefs 必须是 JSON 对象" }).to_string(),
+                ),
+            }
+        }
         ("GET", "/api/notes") => {
             let p = data_dir.join("notes.json");
             let body = std::fs::read_to_string(&p).unwrap_or_else(|_| "{\"notes\":{}}".to_string());

@@ -11,7 +11,17 @@ import 'theme.dart';
 const _colStyle =
     TextStyle(fontSize: 11, color: MolanTheme.textDim, fontWeight: FontWeight.w500);
 
-/// 工作台：上半是筛选条，下面是「请求列表 + 会话详情」的分栏，布局对齐 Reqable。
+/// 列定义：key 用于持久化，label 是表头，width 为 null 表示占满剩余宽度。
+const _columns = <(String, String, double?)>[
+  ('method', '方法', 58),
+  ('status', '状态码', 52),
+  ('url', '地址', null),
+  ('size', '大小', 66),
+  ('time', '时间', 66),
+  ('proto', '协议', 44),
+];
+
+/// 工作台：筛选条 + 请求列表 + 会话详情，列与布局可按偏好持久化。
 class WorkbenchPage extends StatefulWidget {
   const WorkbenchPage({
     super.key,
@@ -39,9 +49,14 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
   String _filter = '全部';
   String _message = '';
 
+  /// 列显示开关与布局方向，读 /api/prefs 后覆盖默认值。
+  final Map<String, bool> _cols = {for (final c in _columns) c.$1: true};
+  bool _verticalSplit = false;
+
   @override
   void initState() {
     super.initState();
+    _loadPrefs();
     _tick();
     _timer = Timer.periodic(const Duration(seconds: 2), (_) => _tick());
   }
@@ -50,6 +65,35 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
   void dispose() {
     _timer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _loadPrefs() async {
+    try {
+      final prefs = await _api.prefs();
+      if (!mounted) return;
+      final cols = (prefs['columns'] as Map?)?.cast<String, dynamic>();
+      setState(() {
+        if (cols != null) {
+          for (final key in _cols.keys.toList()) {
+            if (cols.containsKey(key)) _cols[key] = cols[key] == true;
+          }
+        }
+        _verticalSplit = prefs['verticalSplit'] == true;
+      });
+    } catch (_) {
+      // 偏好读不到就用默认列
+    }
+  }
+
+  Future<void> _savePrefs() async {
+    try {
+      await _api.savePrefs({
+        'columns': _cols,
+        'verticalSplit': _verticalSplit,
+      });
+    } catch (_) {
+      // 保存失败不影响当前显示
+    }
   }
 
   Future<void> _tick() async {
@@ -103,37 +147,42 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
     final list = _visible;
     final current = _current;
     _report();
+    final listPane = Column(
+      children: [
+        _header(),
+        Expanded(
+          child: list.isEmpty
+              ? const Center(
+                  child: Text('还没有抓到流量',
+                      style: TextStyle(fontSize: 12, color: MolanTheme.textDim)))
+              : ListView.builder(
+                  itemCount: list.length,
+                  itemBuilder: (_, i) => _row(list[i]),
+                ),
+        ),
+      ],
+    );
+    final body = current == null
+        ? listPane
+        : _verticalSplit
+            ? Column(
+                children: [
+                  Expanded(flex: 5, child: listPane),
+                  const Divider(height: 1),
+                  Expanded(flex: 6, child: SessionDetail(record: current, api: _api)),
+                ],
+              )
+            : Row(
+                children: [
+                  Expanded(flex: 5, child: listPane),
+                  const VerticalDivider(width: 1),
+                  Expanded(flex: 6, child: SessionDetail(record: current, api: _api)),
+                ],
+              );
     return Column(
       children: [
         _filterBar(list.length),
-        Expanded(
-          child: Row(
-            children: [
-              Expanded(
-                flex: current == null ? 1 : 5,
-                child: Column(
-                  children: [
-                    _header(),
-                    Expanded(
-                      child: list.isEmpty
-                          ? const Center(
-                              child: Text('还没有抓到流量',
-                                  style: TextStyle(fontSize: 12, color: MolanTheme.textDim)))
-                          : ListView.builder(
-                              itemCount: list.length,
-                              itemBuilder: (_, i) => _row(list[i]),
-                            ),
-                    ),
-                  ],
-                ),
-              ),
-              if (current != null) ...[
-                const VerticalDivider(width: 1),
-                Expanded(flex: 6, child: SessionDetail(record: current)),
-              ],
-            ],
-          ),
-        ),
+        Expanded(child: body),
         if (_message.isNotEmpty)
           Container(
             width: double.infinity,
@@ -164,7 +213,9 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: _filter == c ? MolanTheme.mint.withValues(alpha: 0.18) : Colors.transparent,
+                    color: _filter == c
+                        ? MolanTheme.mint.withValues(alpha: 0.18)
+                        : Colors.transparent,
                     borderRadius: BorderRadius.circular(5),
                     border: Border.all(
                         color: _filter == c ? MolanTheme.mint : MolanTheme.inkLine),
@@ -186,21 +237,61 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
 
   Widget _header() => Container(
         height: 26,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        padding: const EdgeInsets.only(left: 8),
         decoration: const BoxDecoration(
           color: MolanTheme.inkSoft,
           border: Border(bottom: BorderSide(color: MolanTheme.inkLine)),
         ),
         child: Row(
           children: [
-            const SizedBox(width: 58, child: Text('方法', style: _colStyle)),
-            const SizedBox(width: 48, child: Text('状态码', style: _colStyle)),
-            const Expanded(child: Text('地址', style: _colStyle)),
-            const SizedBox(width: 66, child: Text('大小', style: _colStyle)),
-            const SizedBox(width: 66, child: Text('时间', style: _colStyle)),
-            const SizedBox(width: 44, child: Text('协议', style: _colStyle)),
+            for (final c in _columns)
+              if (_cols[c.$1] == true)
+                c.$3 == null
+                    ? const Expanded(child: Text('地址', style: _colStyle))
+                    : SizedBox(width: c.$3, child: Text(c.$2, style: _colStyle)),
+            _columnMenu(),
           ],
         ),
+      );
+
+  /// 表头右侧的列设置：勾选显示哪些列、切换详情布局方向。
+  Widget _columnMenu() => PopupMenuButton<String>(
+        tooltip: '列设置',
+        padding: EdgeInsets.zero,
+        icon: const Icon(Icons.view_column_outlined, size: 14, color: MolanTheme.textDim),
+        onSelected: (value) async {
+          if (value == '__layout') {
+            setState(() => _verticalSplit = !_verticalSplit);
+          } else {
+            setState(() => _cols[value] = !(_cols[value] ?? true));
+          }
+          await _savePrefs();
+        },
+        itemBuilder: (_) => [
+          for (final c in _columns)
+            PopupMenuItem(
+              value: c.$1,
+              height: 32,
+              child: Row(
+                children: [
+                  Icon(
+                    _cols[c.$1] == true ? Icons.check_box : Icons.check_box_outline_blank,
+                    size: 14,
+                    color: MolanTheme.mint,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(c.$2, style: const TextStyle(fontSize: 12)),
+                ],
+              ),
+            ),
+          const PopupMenuDivider(),
+          PopupMenuItem(
+            value: '__layout',
+            height: 32,
+            child: Text(_verticalSplit ? '详情改为右侧' : '详情改为下方',
+                style: const TextStyle(fontSize: 12)),
+          ),
+        ],
       );
 
   Widget _row(CaptureRecord r) {
@@ -213,41 +304,48 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
         color: active ? MolanTheme.mint.withValues(alpha: 0.10) : Colors.transparent,
         child: Row(
           children: [
-            SizedBox(
-              width: 58,
-              child: Text(r.method,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: _methodColor(r.method),
-                  )),
-            ),
-            SizedBox(
-              width: 48,
-              child: Text('${r.status}',
-                  style: TextStyle(fontSize: 11, color: _statusColor(r.status))),
-            ),
-            Expanded(
-              child: Text(r.url,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11)),
-            ),
-            SizedBox(
-              width: 66,
-              child: Text(r.sizeLabel,
-                  style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
-            ),
-            SizedBox(
-              width: 66,
-              child: Text('${r.durationMs.toStringAsFixed(0)}ms',
-                  style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
-            ),
-            SizedBox(
-              width: 44,
-              child: Text(r.tls ? 'h2' : 'h1',
-                  style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
-            ),
+            if (_cols['method'] == true)
+              SizedBox(
+                width: 58,
+                child: Text(r.method,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: _methodColor(r.method),
+                    )),
+              ),
+            if (_cols['status'] == true)
+              SizedBox(
+                width: 52,
+                child: Text('${r.status}',
+                    style: TextStyle(fontSize: 11, color: _statusColor(r.status))),
+              ),
+            if (_cols['url'] == true)
+              Expanded(
+                child: Text(r.url,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11)),
+              ),
+            if (_cols['size'] == true)
+              SizedBox(
+                width: 66,
+                child: Text(r.sizeLabel,
+                    style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
+              ),
+            if (_cols['time'] == true)
+              SizedBox(
+                width: 66,
+                child: Text('${r.durationMs.toStringAsFixed(0)}ms',
+                    style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
+              ),
+            if (_cols['proto'] == true)
+              SizedBox(
+                width: 44,
+                child: Text(r.tls ? 'h2' : 'h1',
+                    style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
+              ),
+            const SizedBox(width: 22),
           ],
         ),
       ),

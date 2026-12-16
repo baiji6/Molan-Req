@@ -132,4 +132,10 @@ extension CoreApiExtra on CoreApi {
 
   Future<Map<String, dynamic>> saveNote(int id, String text) async =>
       jsonDecode(await _read('POST', '/api/notes?id=$id', body: text)) as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> prefs() async =>
+      jsonDecode(await _read('GET', '/api/prefs')) as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> savePrefs(Map<String, dynamic> value) =>
+      _postJson('/api/prefs', value);
 }
