@@ -84,6 +84,24 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>) -> Result<()> {
             )
         }
         ("GET", "/api/har") => (200, "application/json", har::export(&store).to_string()),
+        ("POST", "/api/har/import") => {
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            match har::import(&text) {
+                Ok(mut recs) => {
+                    let n = recs.len();
+                    for r in recs.iter_mut() {
+                        r.id = store.reserve_id();
+                        store.push(r.clone());
+                    }
+                    (200, "application/json", format!("{{\"ok\":true,\"imported\":{n}}}"))
+                }
+                Err(e) => (
+                    400,
+                    "application/json",
+                    serde_json::json!({ "error": format!("{e:#}") }).to_string(),
+                ),
+            }
+        }
         ("GET", "/api/ca.pem") => (200, "application/x-pem-file", ca.ca_cert_pem.clone()),
         ("GET", "/api/rules") => {
             let body = match rules::global().read() {

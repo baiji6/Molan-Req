@@ -1,5 +1,5 @@
 Package: molan-req
-Version: 0.2.0
+Version: 0.3.0
 Section: net
 Priority: optional
 Architecture: amd64

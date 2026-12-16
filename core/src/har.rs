@@ -2,7 +2,8 @@
 
 use serde_json::{json, Value};
 
-use crate::record::{Record, Store};
+use crate::record::{Body, Record, Store};
+use anyhow::Context;
 
 pub fn export(store: &Store) -> Value {
     let entries: Vec<Value> = store.snapshot().iter().map(entry).collect();
@@ -113,5 +114,136 @@ mod tests {
         assert_eq!(entries[0]["request"]["queryString"].as_array().unwrap().len(), 2);
         assert_eq!(entries[0]["request"]["postData"]["text"], "{\"a\":1}");
         assert_eq!(entries[0]["response"]["status"], 200);
+    }
+}
+
+/// 导入外部 HAR（Reqable / Chrome / Charles 导出的都能吃），转成本地记录。
+/// 只保留内容，不重放；用于离线查看别人的抓包。
+pub fn import(text: &str) -> anyhow::Result<Vec<Record>> {
+    use crate::record::describe_body;
+
+    let v: serde_json::Value = serde_json::from_str(text).context("HAR JSON 解析失败")?;
+    let entries = v
+        .get("log")
+        .and_then(|l| l.get("entries"))
+        .and_then(|e| e.as_array())
+        .context("HAR 里没有 log.entries")?;
+
+    let get_str = |o: &serde_json::Value, path: &[&str]| -> String {
+        let mut cur = o;
+        for k in path {
+            match cur.get(k) {
+                Some(next) => cur = next,
+                None => return String::new(),
+            }
+        }
+        cur.as_str().unwrap_or("").to_string()
+    };
+
+    let headers = |h: Option<&serde_json::Value>| -> Vec<(String, String)> {
+        h.and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|kv| {
+                        Some((
+                            kv.get("name")?.as_str()?.to_string(),
+                            kv.get("value")?.as_str()?.to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let mut out = Vec::new();
+    for e in entries {
+        let req = e.get("request").cloned().unwrap_or_default();
+        let resp = e.get("response").cloned().unwrap_or_default();
+        let url = get_str(&req, &["url"]);
+        if url.is_empty() {
+            continue;
+        }
+        let (scheme, host) = match url.split_once("://") {
+            Some((s, rest)) => (s.to_string(), rest.split('/').next().unwrap_or("").to_string()),
+            None => ("http".to_string(), String::new()),
+        };
+        let req_text = get_str(&req, &["postData", "text"]);
+        let req_ct = get_str(&req, &["postData", "mimeType"]);
+        let resp_text = get_str(&resp, &["content", "text"]);
+        let resp_ct = get_str(&resp, &["content", "mimeType"]);
+        let resp_enc = get_str(&resp, &["content", "encoding"]);
+        let resp_body = if resp_enc.eq_ignore_ascii_case("base64") {
+            Body {
+                size: resp_text.len(),
+                truncated: false,
+                encoding: "base64".into(),
+                data: resp_text,
+                mime: resp_ct,
+            }
+        } else {
+            describe_body(resp_text.as_bytes(), &resp_ct, usize::MAX)
+        };
+        out.push(Record {
+            id: 0,
+            method: {
+                let m = get_str(&req, &["method"]);
+                if m.is_empty() { "GET".to_string() } else { m }
+            },
+            scheme,
+            host,
+            url,
+            http_version: {
+                let v = get_str(&req, &["httpVersion"]);
+                if v.is_empty() { "HTTP/1.1".to_string() } else { v }
+            },
+            status: resp.get("status").and_then(|s| s.as_u64()).unwrap_or(0) as u16,
+            reason: get_str(&resp, &["statusText"]),
+            request_headers: headers(req.get("headers")),
+            response_headers: headers(resp.get("headers")),
+            request_body: describe_body(req_text.as_bytes(), &req_ct, usize::MAX),
+            response_body: resp_body,
+            started_at: get_str(e, &["startedDateTime"]),
+            duration_ms: e.get("time").and_then(|t| t.as_f64()).unwrap_or(0.0),
+            tls: get_str(&req, &["url"]).starts_with("https://"),
+            client: "har-import".to_string(),
+            error: None,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"{"log":{"version":"1.2","entries":[
+      {"startedDateTime":"2026-12-16T10:00:00Z","time":12.5,
+       "request":{"method":"POST","url":"https://api.test/v1/user?x=1","httpVersion":"HTTP/1.1",
+         "headers":[{"name":"Content-Type","value":"application/json"}],
+         "postData":{"mimeType":"application/json","text":"{\"a\":1}"}},
+       "response":{"status":201,"statusText":"Created",
+         "headers":[{"name":"Content-Type","value":"application/json"}],
+         "content":{"mimeType":"application/json","text":"{\"ok\":true}","encoding":"base64"}}}
+    ]}}"#;
+
+    #[test]
+    fn imports_entries() {
+        let recs = import(SAMPLE).unwrap();
+        assert_eq!(recs.len(), 1);
+        let r = &recs[0];
+        assert_eq!(r.method, "POST");
+        assert_eq!(r.host, "api.test");
+        assert_eq!(r.status, 201);
+        assert!(r.tls);
+        assert_eq!(r.request_headers[0].0, "Content-Type");
+        // 样例里的 content 声明了 base64，导入时原样保留，交给客户端解码
+        assert_eq!(r.response_body.encoding, "base64");
+        assert_eq!(r.response_body.data, "{\"ok\":true}");
+        assert_eq!(r.request_body.data, "{\"a\":1}");
+    }
+
+    #[test]
+    fn rejects_non_har() {
+        assert!(import("{\"foo\":1}").is_err());
     }
 }

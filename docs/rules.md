@@ -39,3 +39,15 @@ $ curl -s http://127.0.0.1:9191/api/records
 ```
 
 命中 Mock 时 `reason` 记为 `Mocked by <规则名>`，拦截记为 `Blocked by <规则名>`，客户端列表里一眼能看出这条没走网络。
+
+## HAR 导入（离线查看别人的抓包）
+
+```bash
+curl -sS -X POST --data-binary @sample.har http://127.0.0.1:9091/api/har/import
+# {"ok":true,"imported":1}
+curl -s http://127.0.0.1:9091/api/records
+# 1 GET https://api.import.test/ping 200 application/json
+```
+
+`log.entries[].request/response` 的 method、url、headers、postData.text、content.text 都会转成本地记录；
+`content.encoding=base64` 的按 base64 原样保留（客户端解码），实跑验证过。
