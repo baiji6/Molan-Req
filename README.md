@@ -82,3 +82,24 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 | Android | ⚠️ 需 Android SDK + JDK；VPN 拦截未实现 |
 | iOS | ⚠️ 与 Android 同一套 Dart 代码；需 macOS + Xcode |
 | HarmonyOS | ❌ 官方 Flutter 不支持，需 OpenHarmony SIG 的 `flutter_flutter` 分支，详见 `docs/platforms.md` |
+
+## 用 GitHub Actions 打包（已跑通）
+
+仓库已转公开：https://github.com/baiji6/Molan-Req 。打包全交给 Actions，`.github/workflows/build.yml` 三个 job 实测全部 success：
+
+| job | 产物 | 结果 |
+| --- | --- | --- |
+| `cargo test` | — | 11/11 通过 |
+| Android APK（签名） | `molan-req-release.apk`（46MB） | `apksigner verify` 证书 SHA-256 `7A:F7:B3:50:…:53:78`，与 `白姬9527.jks` 一致 |
+| Linux .deb + Flutter 桌面版 | `molan-req_0.3.0_amd64.deb`、`bundle/`（24MB） | 成功 |
+
+手动触发：
+
+```bash
+curl -X POST -H "Authorization: Bearer $GITHUB_TOKEN" \
+  -H "Accept: application/vnd.github+json" \
+  -d '{"ref":"main"}' \
+  https://api.github.com/repos/baiji6/Molan-Req/actions/workflows/build.yml/dispatches
+```
+
+签名密钥不在仓库里，放在 Actions Secrets：`ANDROID_KEYSTORE_BASE64`（jks 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。
