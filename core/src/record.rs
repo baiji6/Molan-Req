@@ -8,7 +8,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 /// 单条 body 的落库形态：能按 UTF-8 解就用文本，否则给 base64（供 Flutter 预览图片等）。
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Default, serde::Deserialize)]
 pub struct Body {
     pub size: usize,
     pub truncated: bool,
@@ -63,7 +63,7 @@ pub fn base64(input: &[u8]) -> String {
     out
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Default, serde::Deserialize)]
 pub struct Record {
     pub id: u64,
     pub method: String,
