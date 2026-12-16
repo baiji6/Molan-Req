@@ -1,0 +1,3 @@
+Molan Req 0.2.0
+
+安装后运行 `molan-req` 启动抓包核心；根 CA 在 ~/.local/share/molan-req/root-ca.pem。

@@ -24,3 +24,7 @@ app/web/
 # 本地产物
 *.mp4
 *.har
+
+# 打包产物
+packaging/*.deb
+packaging/*.apk

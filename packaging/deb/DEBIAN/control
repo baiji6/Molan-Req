@@ -1,0 +1,10 @@
+Package: molan-req
+Version: 0.2.0
+Section: net
+Priority: optional
+Architecture: amd64
+Maintainer: 白姬9527 <baiji6@users.noreply.github.com>
+Description: Molan Req 抓包核心（Rust MITM 代理 + 规则引擎）
+ MITM 代理：自签根 CA、按 SNI 签发叶证书、HTTP/HTTPS 拦截、结构化记录、HAR 导出。
+ 规则引擎：URL 正则匹配，支持 mock / block / 改请求头 / 改响应头 / 正则替换 body。
+ 本地控制接口：/api/health /api/records /api/har /api/ca.pem /api/rules /api/clear。

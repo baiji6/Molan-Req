@@ -1,0 +1,10 @@
+{
+  "rules": [
+    {"id": 1, "name": "mock 用户接口", "url": "^https://api\\.example\\.com/v1/user",
+     "action": {"type": "mock", "status": 200, "content_type": "application/json", "body": "{\"id\":9527,\"name\":\"Molan\"}"}},
+    {"id": 2, "name": "拦截广告域名", "url": "ads\\.doubleclick\\.net", "action": {"type": "block", "status": 204}},
+    {"id": 3, "name": "加一个请求头", "url": "^https://api\\.example\\.com/", "method": "GET",
+     "action": {"type": "request_header", "name": "X-Debug", "value": "1"}},
+    {"id": 4, "name": "响应体脱敏", "url": "postman-echo\\.com", "action": {"type": "response_body", "find": "secret_\\w+", "replace": "***"}}
+  ]
+}

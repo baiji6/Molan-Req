@@ -1,0 +1,8 @@
+#!/bin/sh
+# Molan Req 启动器：数据目录默认 ~/.local/share/molan-req
+DATA="${MOLAN_REQ_DATA:-$HOME/.local/share/molan-req}"
+mkdir -p "$DATA"
+exec /usr/lib/molan-req/reacross \
+  --proxy "${MOLAN_REQ_PROXY:-127.0.0.1:9090}" \
+  --api "${MOLAN_REQ_API:-127.0.0.1:9091}" \
+  --data-dir "$DATA" "$@"
