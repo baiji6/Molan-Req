@@ -12,6 +12,7 @@ mod record;
 mod replay;
 mod rules;
 mod storage;
+mod tools;
 
 use std::path::PathBuf;
 use std::sync::Arc;

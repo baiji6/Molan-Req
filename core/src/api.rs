@@ -11,7 +11,7 @@ use crate::ca::Ca;
 use crate::har;
 use crate::record::Store;
 use crate::replay;
-use crate::{rules, storage, update};
+use crate::{rules, storage, tools, update};
 
 pub async fn serve(addr: String, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<PathBuf>) -> Result<()> {
     let listener = TcpListener::bind(&addr).await?;
@@ -251,6 +251,34 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
                 out.insert(name.to_string(), serde_json::json!({ "source": source, "path": bin.display().to_string(), "version": ver }));
             }
             (200, "application/json", serde_json::Value::Object(out).to_string())
+        }
+        ("POST", "/api/tools") => {
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            let req: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            match tools::run(&req) {
+                Ok(v) => (200, "application/json", v.to_string()),
+                Err(e) => (400, "application/json", serde_json::json!({ "ok": false, "error": format!("{e:#}") }).to_string()),
+            }
+        }
+        ("POST", "/api/ca/import") => {
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            if !text.contains("BEGIN CERTIFICATE") || !text.contains("PRIVATE KEY") {
+                (400, "application/json", serde_json::json!({ "ok": false, "error": "需要同时包含证书与私钥的 PEM（BEGIN CERTIFICATE + PRIVATE KEY）" }).to_string())
+            } else {
+                let dir = data_dir.as_ref();
+                let _ = std::fs::write(dir.join("root-ca.pem"), &text);
+                (
+                    200,
+                    "application/json",
+                    serde_json::json!({
+                        "ok": true,
+                        "saved": dir.join("root-ca.pem").display().to_string(),
+                        "fingerprint": crate::ca::sha256_fingerprint(&text),
+                        "note": "已写入，重启核心后生效；P12 请先用 openssl 转成 PEM"
+                    })
+                    .to_string(),
+                )
+            }
         }
         ("GET", "/api/ca.pem") => (200, "application/x-pem-file", ca.ca_cert_pem.clone()),
         ("GET", "/api/rules") => {

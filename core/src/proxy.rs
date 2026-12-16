@@ -181,6 +181,89 @@ impl Proxy {
             format!("{scheme}://{host}:{port}{path}")
         };
 
+        // —— 证书下载页：对齐 Reqable「手机连上代理后访问 reqable.com/cert 拿证书」的做法 ——
+        let host_l = host.to_ascii_lowercase();
+        let is_cert_host = host_l == "reqable.com"
+            || host_l.ends_with(".reqable.com")
+            || host_l == "molan.cert"
+            || host_l == "molanreq.local";
+        if is_cert_host && (path == "/cert/ca.pem" || path == "/cert/ca.crt") {
+            let pem = self.ca.ca_cert_pem.clone();
+            let bytes = pem.as_bytes();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-pem-file\r\nContent-Disposition: attachment; filename=\"molan-req-ca.pem\"\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                bytes.len()
+            );
+            client.write_all(resp.as_bytes()).await?;
+            client.write_all(bytes).await?;
+            client.flush().await?;
+            self.store.push(Record {
+                id,
+                method: method.clone(),
+                scheme: scheme.to_string(),
+                host: host.to_string(),
+                url: url.clone(),
+                http_version: http_version.clone(),
+                status: 200,
+                reason: "CA Download".into(),
+                request_headers: head.headers.clone(),
+                response_headers: vec![("Content-Type".into(), "application/x-pem-file".into())],
+                request_body: describe_body(b"", "", 0),
+                response_body: describe_body(bytes, "application/x-pem-file", self.settings.body_keep),
+                started_at,
+                duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                tls: scheme == "https",
+                client: peer.to_string(),
+                error: None,
+            });
+            return Ok(());
+        }
+        if is_cert_host && (path.starts_with("/cert") || path == "/") {
+            let pem = &self.ca.ca_cert_pem;
+            let fp = crate::ca::sha256_fingerprint(pem);
+            let body = format!(
+                "<!doctype html><html lang=zh-CN><meta charset=utf-8><title>墨澜根证书</title>\
+<style>body{{font:15px/1.7 -apple-system,Segoe UI,sans-serif;background:#0f1b2b;color:#e8f0f8;max-width:720px;margin:0 auto;padding:32px 20px}}\
+h1{{font-size:20px}}code{{background:#16263a;padding:2px 6px;border-radius:4px;font-size:12px;word-break:break-all}}\
+a.btn{{display:inline-block;background:#3ee0b0;color:#08131f;padding:12px 18px;border-radius:10px;font-weight:600;text-decoration:none;margin:16px 8px 8px 0}}\
+pre{{background:#16263a;padding:12px;border-radius:8px;overflow:auto;font-size:11px}}</style>\
+<h1>墨澜（Molan-Req）根证书</h1><p>下载并信任这张证书后，本机所有 HTTPS 流量才能被解密查看。</p>\
+<p>SHA-256 指纹：<code>{fp}</code></p><a class=btn href=\"/cert/ca.pem\">下载证书 (.pem)</a>\
+<a class=btn href=\"/cert/ca.crt\" style=\"background:#26405c;color:#e8f0f8\">下载证书 (.crt)</a>\
+<p style=\"opacity:.7;font-size:13px\">Android 7+ 需要把证书装进系统目录或用 Magisk 模块；iOS 装完后还要到「设置 → 通用 → 关于本机 → 证书信任设置」里打开。</p>\
+<h1 style=\"margin-top:28px;font-size:15px\">证书内容</h1><pre>{}</pre></html>",
+                pem.replace('<', "&lt;")
+            );
+            let bytes = body.as_bytes();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                bytes.len()
+            );
+            client.write_all(resp.as_bytes()).await?;
+            client.write_all(bytes).await?;
+            client.flush().await?;
+            self.store.push(Record {
+                id,
+                method: method.clone(),
+                scheme: scheme.to_string(),
+                host: host.to_string(),
+                url: url.clone(),
+                http_version: http_version.clone(),
+                status: 200,
+                reason: "Certificate Page".into(),
+                request_headers: head.headers.clone(),
+                response_headers: vec![("Content-Type".into(), "text/html; charset=utf-8".into())],
+                request_body: describe_body(b"", "", 0),
+                response_body: describe_body(bytes, "text/html", self.settings.body_keep),
+                started_at,
+                duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                tls: scheme == "https",
+                client: peer.to_string(),
+                error: None,
+            });
+            return Ok(());
+        }
+
         // —— WebSocket：握手照抄过去，之后全双工透传 ——
         let is_ws = head
             .get("upgrade")

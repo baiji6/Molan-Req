@@ -122,3 +122,18 @@ fn issuer_params() -> CertificateParams {
     params.not_after = rcgen::date_time_ymd(2035, 1, 1);
     params
 }
+
+/// 计算证书 PEM 的 SHA-256 指纹（大写冒号分隔，和 keytool/openssl 显示一致）
+pub fn sha256_fingerprint(pem: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let der = pem
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect::<String>();
+    let bytes = crate::tools::b64_decode(&der).unwrap_or_default();
+    let d = Sha256::digest(&bytes);
+    d.iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
