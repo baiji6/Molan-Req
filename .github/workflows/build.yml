@@ -113,9 +113,11 @@ jobs:
           cp -a "$NODE_DIR" "$RT/node"
           echo "node -> $("$RT/node/bin/node" --version)"
           # Python：用 python-build-standalone 的可重定位构建
+          # 取版本号最大的那个（3.14 > 3.13 > 3.11 …），不要抓到哪个用哪个
           URL=$(curl -sSL -H "Authorization: Bearer $GH_TOKEN" \
             https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest \
-            | grep -o 'https://[^"]*cpython-3[^"]*x86_64-unknown-linux-gnu-install_only\.tar\.gz' | head -1)
+            | grep -o 'https://[^"]*cpython-3[0-9.]*+[0-9]*-x86_64-unknown-linux-gnu-install_only\.tar\.gz' \
+            | sort -t- -k2 -V | tail -1)
           echo "python url: $URL"
           curl -sSL "$URL" -o /tmp/py.tar.gz
           mkdir -p "$RT/python"
