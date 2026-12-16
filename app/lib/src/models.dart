@@ -117,3 +117,95 @@ class CaptureRecord {
 
   bool get hasError => (error ?? '').isNotEmpty;
 }
+
+
+/// 重写 / Mock / 断点规则，对应 core/src/rules.rs 的 Rule。
+class RewriteRule {
+  const RewriteRule({
+    required this.id,
+    required this.name,
+    required this.url,
+    required this.enabled,
+    required this.action,
+    this.method,
+  });
+
+  final int id;
+  final String name;
+  final String url;
+  final bool enabled;
+  final Map<String, dynamic> action;
+  final String? method;
+
+  String get type => (action['type'] as String?) ?? 'unknown';
+
+  String get summary {
+    switch (type) {
+      case 'mock':
+        return 'Mock ${action['status']} · ${action['content_type']}';
+      case 'block':
+        return '拦截 · ${action['status']}';
+      case 'request_header':
+        return '改请求头 ${action['name']}: ${action['value']}';
+      case 'response_header':
+        return '改响应头 ${action['name']}: ${action['value']}';
+      case 'request_body':
+        return '改请求体 /${action['find']}/ → ${action['replace']}';
+      case 'response_body':
+        return '改响应体 /${action['find']}/ → ${action['replace']}';
+      case 'breakpoint':
+        return '断点：命中后挂起';
+      default:
+        return type;
+    }
+  }
+
+  factory RewriteRule.fromJson(Map<String, dynamic> json) => RewriteRule(
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        name: json['name'] as String? ?? '',
+        url: json['url'] as String? ?? '',
+        enabled: json['enabled'] as bool? ?? true,
+        method: json['method'] as String?,
+        action: (json['action'] as Map?)?.cast<String, dynamic>() ?? const {},
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'url': url,
+        'method': method,
+        'enabled': enabled,
+        'action': action,
+      };
+
+  RewriteRule copyWith({bool? enabled, String? name}) => RewriteRule(
+        id: id,
+        name: name ?? this.name,
+        url: url,
+        enabled: enabled ?? this.enabled,
+        method: method,
+        action: action,
+      );
+}
+
+/// /api/pending 里挂起的会话。
+class PendingSession {
+  const PendingSession({
+    required this.id,
+    required this.method,
+    required this.url,
+    required this.bodyLen,
+  });
+
+  final int id;
+  final String method;
+  final String url;
+  final int bodyLen;
+
+  factory PendingSession.fromJson(Map<String, dynamic> json) => PendingSession(
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        method: json['method'] as String? ?? '',
+        url: json['url'] as String? ?? '',
+        bodyLen: (json['body_len'] as num?)?.toInt() ?? 0,
+      );
+}

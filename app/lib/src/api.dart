@@ -79,4 +79,25 @@ extension CoreApiExtra on CoreApi {
     final text = await resp.transform(utf8.decoder).join();
     return jsonDecode(text) as Map<String, dynamic>;
   }
+
+  Future<Map<String, dynamic>> rules() async =>
+      jsonDecode(await _read('GET', '/api/rules')) as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> saveRules(Map<String, dynamic> ruleSet) =>
+      _postJson('/api/rules', ruleSet);
+
+  Future<Map<String, dynamic>> pending() async =>
+      jsonDecode(await _read('GET', '/api/pending')) as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> resolvePending(int id,
+          {String action = 'resume', int status = 200}) async =>
+      jsonDecode(await _read(
+          'POST', '/api/pending/resume?id=$id&action=$action&status=$status')) as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> replay(int id) async =>
+      jsonDecode(await _read('POST', '/api/replay?id=$id')) as Map<String, dynamic>;
+
+  Future<void> clearAll() async => _read('POST', '/api/clear');
+
+  Future<String> caPemText() => _read('GET', '/api/ca.pem');
 }

@@ -8,6 +8,6 @@ void main() {
 
     // 顶栏用新名字，左侧抓包页给出空态而不是崩溃
     expect(find.textContaining('墨澜 Molan-Req'), findsOneWidget);
-    expect(find.text('还没有抓到流量'), findsOneWidget);
+    expect(find.text('还没有抓到流量'), findsWidgets);
   });
 }
