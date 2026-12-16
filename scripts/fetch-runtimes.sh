@@ -15,23 +15,43 @@ echo "node  -> $("$RT/node/bin/node" --version)  ($(du -sh "$RT/node" | cut -f1)
 
 # ---- Python：python-build-standalone 的 install_only 构建，可重定位 ----
 API="https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest"
-URL="$(curl -sSL ${GH_TOKEN:+-H "Authorization: Bearer $GH_TOKEN"} "$API" | python3 - <<'PY'
+AUTH=()
+if [ -n "${GH_TOKEN:-}" ]; then AUTH=(-H "Authorization: Bearer $GH_TOKEN"); fi
+
+JSON=""
+for i in 1 2 3; do
+  JSON="$(curl -sSL --retry 3 --retry-delay 3 "${AUTH[@]}" \
+    -H 'Accept: application/vnd.github+json' -H 'User-Agent: molan-req-ci' "$API" || true)"
+  if printf '%s' "$JSON" | grep -q '"assets"'; then break; fi
+  echo "第 $i 次取 Python 资产列表失败，重试…" >&2
+  sleep 5
+done
+
+URL="$(printf '%s' "$JSON" | python3 -c '
 import json, re, sys
-d = json.load(sys.stdin)
-pat = re.compile(r'cpython-(?P<ver>\d+\.\d+\.\d+)\+(?P<date>\d+)-x86_64-unknown-linux-gnu-install_only\.tar\.gz$')
-cands = []
-for a in d.get('assets', []):
-    m = pat.match(a['name'])
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except Exception:
+    sys.exit(0)
+pat = re.compile(r"cpython-(\d+\.\d+\.\d+)\+(\d+)-x86_64-unknown-linux-gnu-install_only\.tar\.gz$")
+c = []
+for a in d.get("assets", []):
+    m = pat.match(a["name"])
     if m:
-        ver = tuple(int(x) for x in m.group('ver').split('.'))
-        cands.append((ver, int(m.group('date')), a['browser_download_url']))
-cands.sort()
-print(cands[-1][2] if cands else '')
-PY
-)"
-[ -n "$URL" ] || { echo "没找到 python-build-standalone 资产" >&2; exit 1; }
+        c.append((tuple(int(x) for x in m.group(1).split(".")), int(m.group(2)), a["browser_download_url"]))
+c.sort()
+print(c[-1][2] if c else "")
+')"
+
+if [ -z "$URL" ]; then
+  echo "没找到 python-build-standalone 资产（GitHub API 可能限流），本次 deb 不打包 Python" >&2
+  echo "::warning::Python 运行时未打包"
+  exit 0
+fi
+
 echo "python url: $URL"
-curl -sSL "$URL" -o /tmp/py.tar.gz
+curl -sSL --retry 3 "$URL" -o /tmp/py.tar.gz
 rm -rf "$RT/python"
 mkdir -p "$RT/python"
 tar -xzf /tmp/py.tar.gz -C "$RT/python" --strip-components=1
