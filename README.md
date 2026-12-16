@@ -68,7 +68,8 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 - 只处理 HTTP/1.1；ALPN 只宣告 `http/1.1`，客户端会回落到 1.1，HTTP/2 上游请求走不通。
 - body 默认只留 256KB（`--body-keep` 可调），超出标记 `truncated`。
 - 记录只存在内存（上限 5000 条），重启即清空；HAR 导出靠 `GET /api/har`。
-- 未实现：断点、重写、脚本、重放、WebSocket/gRPC、证书固定绕过、移动端 VPN 拦截。
+- 已实现第二层的一部分：**重写 / Mock / 拦截规则**（URL 正则匹配，改请求头、改响应头、正则替换 body、直接返回 Mock 或 403），见 `docs/rules.md`。
+- 未实现：断点暂停、脚本、重放、WebSocket/gRPC 帧解析、证书固定绕过、移动端 VPN 拦截。
 
 ## 平台
 

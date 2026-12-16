@@ -6,6 +6,7 @@ mod har;
 mod http1;
 mod proxy;
 mod record;
+mod rules;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,6 +44,17 @@ async fn main() -> Result<()> {
     println!("[core] 根 CA 就绪: {}", data_dir.join("root-ca.pem").display());
     println!("[core] 根 CA SHA-256 指纹请用 `openssl x509 -in data/root-ca.pem -noout -fingerprint -sha256` 查看");
 
+    // 规则：data/rules.json 存在就加载（重写 / Mock / 拦截）
+    let rules_path = data_dir.join("rules.json");
+    if let Ok(text) = std::fs::read_to_string(&rules_path) {
+        match rules::RuleSet::from_json(&text) {
+            Ok(set) => {
+                println!("[rules] 已加载 {} 条规则: {}", set.rules.len(), rules_path.display());
+                rules::replace(set);
+            }
+            Err(e) => eprintln!("[rules] 加载失败: {e:#}"),
+        }
+    }
     let store = Arc::new(Store::new(5000));
     let settings = Arc::new(Settings {
         proxy_addr,

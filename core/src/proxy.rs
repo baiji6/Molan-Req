@@ -15,6 +15,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use crate::ca::Ca;
 use crate::http1::{self, Head};
 use crate::record::{describe_body, now_iso, Record, Store};
+use crate::rules::{self, Effect};
 
 pub struct Settings {
     pub proxy_addr: String,
@@ -171,9 +172,44 @@ impl Proxy {
             };
         }
 
-        let req_body = http1::read_body(client, &head).await.unwrap_or_default();
+        let mut req_body = http1::read_body(client, &head).await.unwrap_or_default();
         let id = self.store.reserve_id();
         let url = format!("{scheme}://{host}{path}");
+
+        // —— 重写 / Mock / 拦截规则（命中就不连上游）——
+        let rule_effect = match rules::global().read() {
+            Ok(set) => set.apply_request(&method, &url, &mut head, &mut req_body),
+            Err(_) => Effect::Continue,
+        };
+        if let Effect::Respond { status, content_type, body, reason, rule } = rule_effect {
+            let resp = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                body.len()
+            );
+            client.write_all(resp.as_bytes()).await?;
+            client.write_all(&body).await?;
+            client.flush().await?;
+            self.store.push(Record {
+                id,
+                method: method.clone(),
+                scheme: scheme.to_string(),
+                host: host.to_string(),
+                url: url.clone(),
+                http_version: http_version.clone(),
+                status,
+                reason: format!("{reason} by {rule}"),
+                request_headers: head.headers.clone(),
+                response_headers: vec![("Content-Type".into(), content_type.clone())],
+                request_body: describe_body(&req_body, head.get("content-type").unwrap_or(""), self.settings.body_keep),
+                response_body: describe_body(&body, &content_type, self.settings.body_keep),
+                started_at,
+                duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                tls: scheme == "https",
+                client: peer.to_string(),
+                error: None,
+            });
+            return Ok(());
+        }
 
         head.remove("proxy-connection");
         head.remove("proxy-authorization");
@@ -193,8 +229,8 @@ impl Proxy {
             .await;
 
         match result {
-            Ok((resp_head, resp_body)) => {
-                let status: u16 = resp_head
+            Ok((mut resp_head, mut resp_body)) => {
+                let mut status: u16 = resp_head
                     .line
                     .split_whitespace()
                     .nth(1)
@@ -206,6 +242,15 @@ impl Proxy {
                     .nth(2)
                     .unwrap_or("")
                     .to_string();
+                // —— 响应侧重写 ——
+                if let Ok(set) = rules::global().read() {
+                    let mut st = status;
+                    set.apply_response(&method, &url, &mut st, &mut resp_head, &mut resp_body);
+                    if st != status {
+                        status = st;
+                        resp_head.line = format!("HTTP/1.1 {status} Rewritten");
+                    }
+                }
                 let mut out_head = resp_head.clone();
                 out_head.remove("transfer-encoding");
                 out_head.remove("connection");

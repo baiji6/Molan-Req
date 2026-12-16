@@ -9,6 +9,7 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::ca::Ca;
 use crate::har;
 use crate::record::Store;
+use crate::rules;
 
 pub async fn serve(addr: String, store: Arc<Store>, ca: Arc<Ca>) -> Result<()> {
     let listener = TcpListener::bind(&addr).await?;
@@ -32,12 +33,23 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>) -> Result<()> {
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("/").to_string();
-    // 丢掉请求头
+    // 读请求头，顺手记下 Content-Length，POST 的 body 要读掉
+    let mut content_length = 0usize;
     loop {
         let mut h = String::new();
         if reader.read_line(&mut h).await? == 0 || h.trim().is_empty() {
             break;
         }
+        if let Some((k, v)) = h.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    let mut req_body = vec![0u8; content_length.min(1 << 20)];
+    if content_length > 0 {
+        use tokio::io::AsyncReadExt;
+        let _ = reader.read_exact(&mut req_body).await;
     }
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p.to_string(), q.to_string()),
@@ -73,6 +85,28 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>) -> Result<()> {
         }
         ("GET", "/api/har") => (200, "application/json", har::export(&store).to_string()),
         ("GET", "/api/ca.pem") => (200, "application/x-pem-file", ca.ca_cert_pem.clone()),
+        ("GET", "/api/rules") => {
+            let body = match rules::global().read() {
+                Ok(set) => serde_json::to_string(&*set).unwrap_or_else(|_| "{\"rules\":[]}".into()),
+                Err(_) => "{\"rules\":[]}".into(),
+            };
+            (200, "application/json", body)
+        }
+        ("POST", "/api/rules") => {
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            match rules::RuleSet::from_json(&text) {
+                Ok(set) => {
+                    let n = set.rules.len();
+                    rules::replace(set);
+                    (200, "application/json", format!("{{\"ok\":true,\"rules\":{n}}}"))
+                }
+                Err(e) => (
+                    400,
+                    "application/json",
+                    serde_json::json!({ "error": format!("{e:#}") }).to_string(),
+                ),
+            }
+        }
         ("POST", "/api/clear") => {
             store.clear();
             (200, "application/json", "{\"cleared\":true}".to_string())
