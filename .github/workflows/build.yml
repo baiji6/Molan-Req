@@ -51,10 +51,19 @@ jobs:
           cache: true
       - name: 生成 Android 工程并构建
         run: |
+          set -e
           cd app
           if [ ! -d android ]; then flutter create --platforms=android --project-name molan_req .; fi
           flutter pub get
-          flutter build apk --release
+          # NDK 下载偶发 "Error reading Zip content"，失败就清缓存重试
+          ok=0
+          for attempt in 1 2 3; do
+            if flutter build apk --release; then ok=1; break; fi
+            echo "第 $attempt 次构建失败，清掉 NDK 缓存重试"
+            rm -rf "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk" || true
+            sleep 15
+          done
+          [ "$ok" = "1" ] || exit 1
       - name: 用仓库 Secrets 里的 keystore 签名
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -113,12 +122,16 @@ jobs:
           cp -a "$NODE_DIR" "$RT/node"
           echo "node -> $("$RT/node/bin/node" --version)"
           # Python：用 python-build-standalone 的可重定位构建
-          # 取版本号最大的那个（3.14 > 3.13 > 3.11 …），不要抓到哪个用哪个
+          # 用 JSON 解析挑版本号最大的可重定位构建，避免正则转义踩坑
           URL=$(curl -sSL -H "Authorization: Bearer $GH_TOKEN" \
             https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest \
-            | grep -o 'https://[^"]*cpython-3[0-9.]*+[0-9]*-x86_64-unknown-linux-gnu-install_only\.tar\.gz' \
-            | sort -t- -k2 -V | tail -1)
-          echo "python url: $URL"
+            | python3 -c "import json,re,sys
+d=json.load(sys.stdin); c=[]
+for a in d.get('assets',[]):
+    m=re.match(r'cpython-(\\d+\\.\\d+\\.\\d+)\\+(\\d+)-x86_64-unknown-linux-gnu-install_only\\.tar\\.gz$', a['name'])
+    if m: c.append((tuple(map(int,m.group(1).split('.'))), int(m.group(2)), a['browser_download_url']))
+c.sort(); print(c[-1][2] if c else '')")
+          test -n "$URL" || { echo "没找到 python-build-standalone 资产"; exit 1; }
           curl -sSL "$URL" -o /tmp/py.tar.gz
           mkdir -p "$RT/python"
           tar -xzf /tmp/py.tar.gz -C "$RT/python" --strip-components=1
