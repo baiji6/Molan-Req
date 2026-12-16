@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Molan-Req
+Name[zh_CN]=墨澜
+GenericName=API Debugging Proxy
+Comment=API 抓包、重写、Mock 与调试客户端
+Exec=molan-req
+Icon=molan-req
+Terminal=false
+Categories=Development;Network;
+Keywords=proxy;http;api;capture;debug;

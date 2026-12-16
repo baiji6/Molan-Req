@@ -5,10 +5,13 @@ mod bp;
 mod ca;
 mod har;
 mod http1;
+mod net;
+mod update;
 mod proxy;
 mod record;
 mod replay;
 mod rules;
+mod storage;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -64,7 +67,7 @@ async fn main() -> Result<()> {
         body_keep,
     });
     let proxy = Arc::new(Proxy::new(ca.clone(), store.clone(), settings)?);
-    let api_task = tokio::spawn(api::serve(api_addr, store.clone(), ca.clone()));
+    let api_task = tokio::spawn(api::serve(api_addr, store.clone(), ca.clone(), Arc::new(data_dir.clone())));
     let proxy_task = tokio::spawn(proxy.run());
     tokio::select! {
         r = api_task => r??,

@@ -103,3 +103,7 @@ curl -X POST -H "Authorization: Bearer $GITHUB_TOKEN" \
 ```
 
 签名密钥不在仓库里，放在 Actions Secrets：`ANDROID_KEYSTORE_BASE64`（jks 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。
+
+## 图标
+
+深墨底 `#0F1B2B` + 白色 M + 薄荷绿状态点，源文件与各尺寸见 `assets/icon/`，设计与接入说明见 `docs/icon.md`。

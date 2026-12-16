@@ -1,5 +1,6 @@
 //! 给 Flutter 端用的本地控制接口（只监听回环地址）。
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -10,22 +11,23 @@ use crate::ca::Ca;
 use crate::har;
 use crate::record::Store;
 use crate::replay;
-use crate::rules;
+use crate::{rules, storage, update};
 
-pub async fn serve(addr: String, store: Arc<Store>, ca: Arc<Ca>) -> Result<()> {
+pub async fn serve(addr: String, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<PathBuf>) -> Result<()> {
     let listener = TcpListener::bind(&addr).await?;
     println!("[api] 控制接口监听 http://{addr}");
     loop {
         let (sock, _) = listener.accept().await?;
         let store = store.clone();
         let ca = ca.clone();
+        let data_dir = data_dir.clone();
         tokio::spawn(async move {
-            let _ = handle(sock, store, ca).await;
+            let _ = handle(sock, store, ca, data_dir).await;
         });
     }
 }
 
-async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>) -> Result<()> {
+async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<PathBuf>) -> Result<()> {
     let mut reader = BufReader::new(sock);
     let mut line = String::new();
     if reader.read_line(&mut line).await? == 0 {
@@ -155,6 +157,100 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>) -> Result<()> {
                 "application/json",
                 serde_json::json!({ "ok": ok, "id": id }).to_string(),
             )
+        }
+        ("GET", "/api/update") => {
+            let repo = param("repo").unwrap_or_else(|| update::DEFAULT_REPO.to_string());
+            let current = param("current").unwrap_or_else(|| "0.7.0".to_string());
+            let api_base = param("api_base").unwrap_or_else(|| "https://api.github.com".to_string());
+            match update::check(&repo, &current, &api_base).await {
+                Ok(v) => (200, "application/json", v.to_string()),
+                Err(e) => (
+                    502,
+                    "application/json",
+                    serde_json::json!({ "ok": false, "error": format!("{e:#}") }).to_string(),
+                ),
+            }
+        }
+        ("GET", "/api/storage") => {
+            let cfg = storage::load_config(&data_dir);
+            (200, "application/json", serde_json::json!({ "config": storage::mask(&cfg) }).to_string())
+        }
+        ("POST", "/api/storage") => {
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            match serde_json::from_str::<storage::Config>(&text) {
+                Ok(cfg) => match storage::save_config(&data_dir, &cfg) {
+                    Ok(_) => (200, "application/json", serde_json::json!({ "ok": true, "config": storage::mask(&cfg) }).to_string()),
+                    Err(e) => (500, "application/json", serde_json::json!({ "ok": false, "error": format!("{e:#}") }).to_string()),
+                },
+                Err(e) => (400, "application/json", serde_json::json!({ "ok": false, "error": format!("配置解析失败: {e}") }).to_string()),
+            }
+        }
+        ("POST", "/api/storage/save") => {
+            let cfg = storage::load_config(&data_dir);
+            let (records, _) = store.list(0, 5000);
+            let rules_text = std::fs::read_to_string(data_dir.join("rules.json")).unwrap_or_default();
+            let payload = serde_json::json!({
+                "app": "molan-req",
+                "version": "0.7.0",
+                "savedAt": crate::record::now_iso(),
+                "kind": cfg.kind,
+                "rules": serde_json::from_str::<serde_json::Value>(&rules_text).unwrap_or(serde_json::Value::Null),
+                "records": records,
+            });
+            let bytes = serde_json::to_vec_pretty(&payload).unwrap_or_default();
+            match storage::put(&cfg, &bytes, &data_dir).await {
+                Ok(dest) => (200, "application/json", serde_json::json!({ "ok": true, "dest": dest, "bytes": bytes.len() }).to_string()),
+                Err(e) => (502, "application/json", serde_json::json!({ "ok": false, "error": format!("{e:#}") }).to_string()),
+            }
+        }
+        ("POST", "/api/storage/load") => {
+            let cfg = storage::load_config(&data_dir);
+            match storage::get(&cfg, &data_dir).await {
+                Ok(bytes) => {
+                    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                    if let Some(rules) = v.get("rules") {
+                        if !rules.is_null() {
+                            let _ = std::fs::write(data_dir.join("rules.json"), rules.to_string());
+                        }
+                    }
+                    let mut n = 0usize;
+                    if let Some(arr) = v.get("records").and_then(|r| r.as_array()) {
+                        for item in arr {
+                            if let Ok(mut rec) = serde_json::from_value::<crate::record::Record>(item.clone()) {
+                                rec.id = store.reserve_id();
+                                store.push(rec);
+                                n += 1;
+                            }
+                        }
+                    }
+                    (200, "application/json", serde_json::json!({ "ok": true, "imported": n, "bytes": bytes.len() }).to_string())
+                }
+                Err(e) => (502, "application/json", serde_json::json!({ "ok": false, "error": format!("{e:#}") }).to_string()),
+            }
+        }
+        ("GET", "/api/runtimes") => {
+            let mut out = serde_json::Map::new();
+            for (name, rel) in [("node", "runtime/node/bin/node"), ("python", "runtime/python/bin/python3")] {
+                let exe_dir = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                    .unwrap_or_default();
+                let candidate = exe_dir.join(rel);
+                let (bin, source) = if candidate.exists() {
+                    (candidate, "bundled")
+                } else {
+                    (PathBuf::from(name), "system")
+                };
+                let ver = std::process::Command::new(&bin)
+                    .arg("--version")
+                    .output()
+                    .ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "未安装".into());
+                out.insert(name.to_string(), serde_json::json!({ "source": source, "path": bin.display().to_string(), "version": ver }));
+            }
+            (200, "application/json", serde_json::Value::Object(out).to_string())
         }
         ("GET", "/api/ca.pem") => (200, "application/x-pem-file", ca.ca_cert_pem.clone()),
         ("GET", "/api/rules") => {
