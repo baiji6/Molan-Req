@@ -1,5 +1,13 @@
-include: package:flutter_lints/flutter.yaml
+# 只用 SDK 自带能力，不引第三方 lint 包，保证离线也能 pub get。
+analyzer:
+  exclude:
+    - build/**
+    - web/**
+    - linux/**
+  language:
+    strict-casts: true
 
 linter:
   rules:
     avoid_print: false
+    prefer_const_constructors: true

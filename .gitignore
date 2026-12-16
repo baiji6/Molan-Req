@@ -12,7 +12,6 @@ app/**/.gradle/
 app/ios/Pods/
 app/macos/Pods/
 app/.packages
-app/pubspec.lock
 
 # 平台脚手架由 scripts/bootstrap_platforms.sh 生成，按需再提交
 app/android/
