@@ -34,6 +34,8 @@ pub enum Action {
     RequestBody { find: String, replace: String },
     /// 正则替换响应 body
     ResponseBody { find: String, replace: String },
+    /// 断点：命中后挂起，等 /api/pending 放行或中止
+    Breakpoint,
 }
 
 fn default_ct() -> String {
@@ -73,6 +75,8 @@ pub struct RuleSet {
 #[derive(Debug)]
 pub enum Effect {
     Continue,
+    /// 命中断点，交给 proxy 挂起等待
+    Hold { rule: String },
     Respond {
         status: u16,
         content_type: String,
@@ -141,6 +145,7 @@ impl RuleSet {
                         rule: r.name.clone(),
                     }
                 }
+                Action::Breakpoint => return Effect::Hold { rule: r.name.clone() },
                 Action::RequestHeader { name, value } => head.set(name, value),
                 Action::RequestBody { find, replace } => {
                     if let (Ok(re), Ok(text)) = (

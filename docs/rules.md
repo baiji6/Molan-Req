@@ -61,3 +61,22 @@ curl -sS -X POST "http://127.0.0.1:9091/api/replay?id=1"
 
 实跑验证：抓包得到 id=1 的 `GET https://example.com/`（1220.2ms），重放后新增 id=2，`client` 字段为 `replay`，状态 200（1528.6ms）。
 请求体是 base64 的（二进制上传）也能重放，内部先解码，`Content-Length` 按实际 body 重算。
+
+## 断点（挂起请求，手动放行或中止）
+
+规则动作写 `{"type": "breakpoint"}`，命中后请求会挂起（最长等 120 秒，超时按原样放行）。
+
+```bash
+# 查看当前挂起的请求
+curl -s http://127.0.0.1:9091/api/pending
+# {"pending":[{"body_len":0,"headers":[["Host","example.com"],["User-Agent","curl/7.88.1"],["Accept","*/*"]],"id":1,"method":"GET","url":"https://example.com/"}]}
+
+# 放行
+curl -s -X POST "http://127.0.0.1:9091/api/pending/resume?id=1&action=resume"
+# {"id":1,"ok":true}
+
+# 中止（返回错误码，默认 403）
+curl -s -X POST "http://127.0.0.1:9091/api/pending/resume?id=1&action=abort&status=403"
+```
+
+实跑验证：请求被挂起后 `/api/pending` 里能看到 id=1 与它的头，`resume` 一发，curl 立刻拿到 `status=200`，记录列表里就是正常那条。

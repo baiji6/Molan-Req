@@ -181,7 +181,61 @@ impl Proxy {
             Ok(set) => set.apply_request(&method, &url, &mut head, &mut req_body),
             Err(_) => Effect::Continue,
         };
-        if let Effect::Respond { status, content_type, body, reason, rule } = rule_effect {
+        match rule_effect {
+            Effect::Hold { rule } => {
+                println!("[bp] 命中规则 {rule}，挂起等待放行");
+                match crate::bp::hold(
+                    &method,
+                    &url,
+                    &head.headers,
+                    &req_body,
+                    Duration::from_secs(120),
+                )
+                .await
+                {
+                    crate::bp::Decision::Abort { status } => {
+                        let body = format!("aborted by breakpoint {rule}").into_bytes();
+                        let resp = format!(
+                            "HTTP/1.1 {status} Aborted\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                            body.len()
+                        );
+                        client.write_all(resp.as_bytes()).await?;
+                        client.write_all(&body).await?;
+                        client.flush().await?;
+                        self.store.push(Record {
+                            id,
+                            method: method.clone(),
+                            scheme: scheme.to_string(),
+                            host: host.to_string(),
+                            url: url.clone(),
+                            http_version: http_version.clone(),
+                            status,
+                            reason: format!("Aborted by {rule}"),
+                            request_headers: head.headers.clone(),
+                            response_headers: vec![],
+                            request_body: describe_body(&req_body, "", self.settings.body_keep),
+                            response_body: describe_body(&body, "text/plain", self.settings.body_keep),
+                            started_at,
+                            duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                            tls: scheme == "https",
+                            client: peer.to_string(),
+                            error: None,
+                        });
+                        return Ok(());
+                    }
+                    crate::bp::Decision::Resume { headers, body } => {
+                        // 控制接口只给 action 时两个都是空的，表示「原样放行」
+                        if !headers.is_empty() {
+                            head.headers = headers;
+                        }
+                        if !body.is_empty() {
+                            req_body = body;
+                        }
+                    }
+                }
+            }
+            Effect::Continue => {}
+            Effect::Respond { status, content_type, body, reason, rule } => {
             let resp = format!(
                 "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
                 body.len()
@@ -209,6 +263,7 @@ impl Proxy {
                 error: None,
             });
             return Ok(());
+            }
         }
 
         head.remove("proxy-connection");

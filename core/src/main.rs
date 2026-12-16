@@ -1,6 +1,7 @@
 //! rea-cross 抓包核心：MITM 代理 + 结构化记录 + HAR 导出 + 本地控制接口。
 
 mod api;
+mod bp;
 mod ca;
 mod har;
 mod http1;

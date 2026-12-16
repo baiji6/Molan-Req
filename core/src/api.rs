@@ -132,6 +132,30 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>) -> Result<()> {
                 ),
             }
         }
+        ("GET", "/api/pending") => {
+            let list = crate::bp::list();
+            (
+                200,
+                "application/json",
+                serde_json::json!({ "pending": list }).to_string(),
+            )
+        }
+        ("POST", "/api/pending/resume") => {
+            let id: u64 = param("id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let act = param("action").unwrap_or_else(|| "resume".to_string());
+            let decision = if act == "abort" {
+                let status: u16 = param("status").and_then(|v| v.parse().ok()).unwrap_or(403);
+                crate::bp::Decision::Abort { status }
+            } else {
+                crate::bp::Decision::Resume { headers: vec![], body: vec![] }
+            };
+            let ok = crate::bp::resolve(id, decision);
+            (
+                if ok { 200 } else { 404 },
+                "application/json",
+                serde_json::json!({ "ok": ok, "id": id }).to_string(),
+            )
+        }
         ("GET", "/api/ca.pem") => (200, "application/x-pem-file", ca.ca_cert_pem.clone()),
         ("GET", "/api/rules") => {
             let body = match rules::global().read() {
