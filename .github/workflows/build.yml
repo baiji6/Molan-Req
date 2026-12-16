@@ -1,0 +1,121 @@
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: cargo test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 单元测试
+        run: cd core && cargo test --locked 2>&1 | tail -20
+
+  android:
+    name: Android APK（签名）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.3"
+          channel: stable
+          cache: true
+      - name: 生成 Android 工程并构建
+        run: |
+          cd app
+          if [ ! -d android ]; then flutter create --platforms=android --project-name molan_req .; fi
+          flutter pub get
+          flutter build apk --release
+      - name: 用仓库 Secrets 里的 keystore 签名
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -e
+          cd app
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::warning::没有配置 ANDROID_KEYSTORE_BASE64，产出未签名 APK"
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > /tmp/ks.jks
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -f 4 "$APK" /tmp/aligned.apk
+          "$BT/apksigner" sign --ks /tmp/ks.jks --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASS --key-pass env:STORE_PASS \
+            --out build/app/outputs/flutter-apk/molan-req-release.apk /tmp/aligned.apk
+          "$BT/apksigner" verify --print-certs build/app/outputs/flutter-apk/molan-req-release.apk | head -5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: app/build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: warn
+
+  linux:
+    name: Linux .deb + Flutter 桌面版
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.3"
+          channel: stable
+          cache: true
+      - name: 装 GTK 构建依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev dpkg-dev
+      - name: 构建核心并打 deb
+        run: |
+          cd core && cargo build --release --locked
+          cd ..
+          cp core/target/release/reacross packaging/deb/usr/lib/molan-req/reacross
+          strip packaging/deb/usr/lib/molan-req/reacross
+          VERSION=$(grep -m1 '^Version:' packaging/deb/DEBIAN/control | awk '{print $2}')
+          dpkg-deb --build packaging/deb "packaging/molan-req_${VERSION}_amd64.deb"
+          dpkg-deb -I "packaging/molan-req_${VERSION}_amd64.deb" | head -12
+      - name: 构建 Flutter Linux 桌面版
+        continue-on-error: true
+        run: |
+          cd app
+          if [ ! -d linux ]; then flutter create --platforms=linux --project-name molan_req .; fi
+          flutter pub get
+          flutter build linux --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            packaging/*.deb
+            app/build/linux/*/release/bundle/**/*
+          if-no-files-found: warn
+
+  release:
+    name: 挂到 Release
+    needs: [android, linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/**/*.apk
+            dist/**/*.deb
