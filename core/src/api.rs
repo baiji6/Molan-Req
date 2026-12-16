@@ -9,6 +9,7 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::ca::Ca;
 use crate::har;
 use crate::record::Store;
+use crate::replay;
 use crate::rules;
 
 pub async fn serve(addr: String, store: Arc<Store>, ca: Arc<Ca>) -> Result<()> {
@@ -99,6 +100,35 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>) -> Result<()> {
                     400,
                     "application/json",
                     serde_json::json!({ "error": format!("{e:#}") }).to_string(),
+                ),
+            }
+        }
+        ("POST", "/api/replay") => {
+            let id: u64 = param("id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let (recs, _) = store.list(0, 5000);
+            match recs.into_iter().find(|r| r.id == id) {
+                Some(rec) => match replay::replay(&rec, 262_144).await {
+                    Ok(mut new_rec) => {
+                        new_rec.id = store.reserve_id();
+                        let new_id = new_rec.id;
+                        let status = new_rec.status;
+                        store.push(new_rec);
+                        (
+                            200,
+                            "application/json",
+                            serde_json::json!({ "ok": true, "id": new_id, "replayed_from": id, "status": status }).to_string(),
+                        )
+                    }
+                    Err(e) => (
+                        502,
+                        "application/json",
+                        serde_json::json!({ "error": format!("{e:#}") }).to_string(),
+                    ),
+                },
+                None => (
+                    404,
+                    "application/json",
+                    serde_json::json!({ "error": format!("没有 id={id} 的记录") }).to_string(),
                 ),
             }
         }

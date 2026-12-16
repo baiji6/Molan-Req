@@ -6,6 +6,7 @@ mod har;
 mod http1;
 mod proxy;
 mod record;
+mod replay;
 mod rules;
 
 use std::path::PathBuf;

@@ -51,3 +51,13 @@ curl -s http://127.0.0.1:9091/api/records
 
 `log.entries[].request/response` 的 method、url、headers、postData.text、content.text 都会转成本地记录；
 `content.encoding=base64` 的按 base64 原样保留（客户端解码），实跑验证过。
+
+## 重放（把一条记录再发一次）
+
+```bash
+curl -sS -X POST "http://127.0.0.1:9091/api/replay?id=1"
+# {"id":2,"ok":true,"replayed_from":1,"status":200}
+```
+
+实跑验证：抓包得到 id=1 的 `GET https://example.com/`（1220.2ms），重放后新增 id=2，`client` 字段为 `replay`，状态 200（1528.6ms）。
+请求体是 base64 的（二进制上传）也能重放，内部先解码，`Content-Length` 按实际 body 重算。
