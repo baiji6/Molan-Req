@@ -1,0 +1,215 @@
+//! 抓包记录的数据模型与内存存储。
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use serde::Serialize;
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+/// 单条 body 的落库形态：能按 UTF-8 解就用文本，否则给 base64（供 Flutter 预览图片等）。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Body {
+    pub size: usize,
+    pub truncated: bool,
+    pub encoding: String,
+    pub data: String,
+    pub mime: String,
+}
+
+pub fn describe_body(bytes: &[u8], mime: &str, keep: usize) -> Body {
+    let total = bytes.len();
+    let slice = if total > keep { &bytes[..keep] } else { bytes };
+    let truncated = total > keep;
+    match std::str::from_utf8(slice) {
+        Ok(s) if looks_textual(s) => Body {
+            size: total,
+            truncated,
+            encoding: "utf8".into(),
+            data: s.to_string(),
+            mime: mime.to_string(),
+        },
+        _ => Body {
+            size: total,
+            truncated,
+            encoding: "base64".into(),
+            data: base64(slice),
+            mime: mime.to_string(),
+        },
+    }
+}
+
+fn looks_textual(s: &str) -> bool {
+    let mut ctrl = 0usize;
+    for b in s.bytes() {
+        if b < 0x09 || (b > 0x0d && b < 0x20) {
+            ctrl += 1;
+        }
+    }
+    ctrl * 100 / s.len().max(1) < 2
+}
+
+pub fn base64(input: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Record {
+    pub id: u64,
+    pub method: String,
+    pub scheme: String,
+    pub host: String,
+    pub url: String,
+    pub http_version: String,
+    pub status: u16,
+    pub reason: String,
+    pub request_headers: Vec<(String, String)>,
+    pub response_headers: Vec<(String, String)>,
+    pub request_body: Body,
+    pub response_body: Body,
+    pub started_at: String,
+    pub duration_ms: f64,
+    pub tls: bool,
+    pub client: String,
+    pub error: Option<String>,
+}
+
+pub fn now_iso() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+}
+
+pub struct Store {
+    cap: usize,
+    inner: Mutex<VecDeque<Record>>,
+    next_id: Mutex<u64>,
+}
+
+impl Store {
+    pub fn new(cap: usize) -> Store {
+        Store {
+            cap,
+            inner: Mutex::new(VecDeque::new()),
+            next_id: Mutex::new(1),
+        }
+    }
+
+    pub fn reserve_id(&self) -> u64 {
+        let mut g = self.next_id.lock().unwrap();
+        let id = *g;
+        *g += 1;
+        id
+    }
+
+    pub fn push(&self, rec: Record) {
+        let mut g = self.inner.lock().unwrap();
+        g.push_back(rec);
+        while g.len() > self.cap {
+            g.pop_front();
+        }
+    }
+
+    /// 返回 id > since 的记录（最多 limit 条）与最新 id。
+    pub fn list(&self, since: u64, limit: usize) -> (Vec<Record>, u64) {
+        let g = self.inner.lock().unwrap();
+        let latest = g.back().map(|r| r.id).unwrap_or(0);
+        let out: Vec<Record> = g
+            .iter()
+            .filter(|r| r.id > since)
+            .take(limit)
+            .cloned()
+            .collect();
+        (out, latest)
+    }
+
+    pub fn snapshot(&self) -> Vec<Record> {
+        self.inner.lock().unwrap().iter().cloned().collect()
+    }
+
+    pub fn clear(&self) {
+        self.inner.lock().unwrap().clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.lock().unwrap().len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_rfc4648_vectors() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
+        assert_eq!(base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn text_body_is_utf8_and_binary_is_base64() {
+        let t = describe_body("你好 reacross".as_bytes(), "text/plain", 1024);
+        assert_eq!(t.encoding, "utf8");
+        assert_eq!(t.data, "你好 reacross");
+        assert!(!t.truncated);
+
+        let png = [0x89u8, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02];
+        let b = describe_body(&png, "image/png", 1024);
+        assert_eq!(b.encoding, "base64");
+        assert_eq!(b.mime, "image/png");
+    }
+
+    #[test]
+    fn oversized_body_is_truncated_but_size_kept() {
+        let big = "a".repeat(100);
+        let b = describe_body(big.as_bytes(), "text/plain", 10);
+        assert!(b.truncated);
+        assert_eq!(b.size, 100);
+        assert_eq!(b.data.len(), 10);
+    }
+
+    #[test]
+    fn store_keeps_newest_and_respects_since() {
+        let s = Store::new(2);
+        for i in 1..=3u64 {
+            s.push(Record {
+                id: i,
+                url: format!("https://h/{i}"),
+                host: "h".into(),
+                scheme: "https".into(),
+                method: "GET".into(),
+                http_version: "HTTP/1.1".into(),
+                status: 200,
+                reason: "OK".into(),
+                started_at: "2026-01-01T00:00:00Z".into(),
+                duration_ms: 1.0,
+                tls: true,
+                client: "x".into(),
+                ..Default::default()
+            });
+        }
+        let (all, latest) = s.list(0, 10);
+        assert_eq!(all.len(), 2, "容量 2 只保留最新两条");
+        assert_eq!(latest, 3);
+        assert_eq!(all.last().unwrap().id, 3);
+        let (after2, _) = s.list(2, 10);
+        assert_eq!(after2.len(), 1);
+        assert_eq!(after2[0].id, 3);
+    }
+
+}

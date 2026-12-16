@@ -1,0 +1,21 @@
+[package]
+name = "reacross-core"
+version = "0.1.0"
+edition = "2021"
+description = "MITM capture core for rea-cross: root CA, leaf issuance, HTTP/HTTPS interception, structured records, HAR export"
+
+[[bin]]
+name = "reacross"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "tls12", "std"] }
+rustls-pemfile = "2"
+webpki-roots = "0.26"
+rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+time = { version = "0.3", features = ["formatting"] }
