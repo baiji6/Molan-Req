@@ -3,10 +3,16 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
+import 'src/mobile/mobile_shell.dart';
 import 'src/shell.dart';
 import 'src/theme.dart';
 
-void main() => runApp(const ReaCrossApp());
+const kVersion = '0.8.0';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const ReaCrossApp());
+}
 
 class ReaCrossApp extends StatelessWidget {
   const ReaCrossApp({super.key});
@@ -35,8 +41,12 @@ class Home extends StatelessWidget {
     return '未知平台';
   }
 
+  /// 手机走底部页签的移动布局；桌面继续用五段式工作台。
+  bool get _isMobile => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
   @override
   Widget build(BuildContext context) {
-    return Shell(platformLabel: _platform, version: '0.7.4');
+    if (_isMobile) return const MobileShell(version: kVersion);
+    return Shell(platformLabel: _platform, version: kVersion);
   }
 }

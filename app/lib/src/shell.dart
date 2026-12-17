@@ -20,7 +20,7 @@ import 'workbench_page.dart';
 /// 整体框架按 Reqable / VS Code 的五段式布局：
 /// 顶部操作栏 · 左侧活动栏 · 主内容标签栏 · 主内容区 · 底部状态栏。
 class Shell extends StatefulWidget {
-  const Shell({super.key, required this.platformLabel, this.version = '0.7.4'});
+  const Shell({super.key, required this.platformLabel, this.version = '0.8.0'});
 
   final String platformLabel;
   final String version;

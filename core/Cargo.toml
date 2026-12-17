@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "MITM capture core for rea-cross: root CA, leaf issuance, HTTP/HTTPS interception, structured records, HAR export"
 
+[lib]
+name = "molan_core"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
 [[bin]]
 name = "reacross"
 path = "src/main.rs"

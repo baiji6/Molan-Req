@@ -49,12 +49,23 @@ jobs:
           flutter-version: "3.50.3"
           channel: stable
           cache: true
-      - name: 生成 Android 工程并构建
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: 生成 Android 工程
         run: |
           set -e
           cd app
           if [ ! -d android ]; then flutter create --platforms=android --project-name molan_req .; fi
           flutter pub get
+      - name: 交叉编译核心 .so（NDK）
+        run: bash scripts/build-android-core.sh
+      - name: 打补丁（权限清单 / 原生通道 / jniLibs）
+        run: bash scripts/patch-android.sh
+      - name: 构建 APK
+        run: |
+          set -e
+          cd app
           # NDK 下载偶发 "Error reading Zip content"，失败就清缓存重试
           ok=0
           for attempt in 1 2 3; do
@@ -64,6 +75,13 @@ jobs:
             sleep 15
           done
           [ "$ok" = "1" ] || exit 1
+      - name: 确认核心与权限都进了包
+        run: |
+          set -e
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump permissions "$APK" | grep -i internet || (echo "APK 里没有 INTERNET 权限" && exit 1)
+          unzip -l "$APK" | grep libmolan_core.so || (echo "APK 里没有核心 so" && exit 1)
       - name: 用仓库 Secrets 里的 keystore 签名
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

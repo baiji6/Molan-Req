@@ -8,6 +8,7 @@ class MolanTheme {
   static const mint = Color(0xFF3EE0B0);
   static const text = Color(0xFFE8F0F8);
   static const textDim = Color(0xFF93A4B8);
+  static const danger = Color(0xFFFF9AA8);
 
   static ThemeData dark() {
     final base = ThemeData.dark(useMaterial3: true);

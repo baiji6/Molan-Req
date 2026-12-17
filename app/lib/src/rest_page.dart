@@ -169,79 +169,96 @@ class _RestPageState extends State<RestPage> {
           ),
         ),
         Expanded(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.all(10),
+          // 宽屏左右分栏，窄屏（手机）切成「请求 / 响应」两个页签，避免两栏都挤在半屏里
+          child: LayoutBuilder(
+            builder: (context, c) {
+              if (c.maxWidth >= 720) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _label('查询参数（每行 key=value，可用 {{变量}}）'),
-                    _field(_params, 4, 'page=1\nsize=20'),
-                    const SizedBox(height: 10),
-                    _label('请求头（每行 Key: Value）'),
-                    _field(_headers, 5, 'Content-Type: application/json'),
-                    const SizedBox(height: 10),
-                    _label('请求体'),
-                    _field(_body, 6, '{"name":"molan"}'),
-                    if (_vars.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text('可用环境变量：${_vars.keys.join("、")}',
-                            style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
+                    Expanded(child: _requestPane()),
+                    const VerticalDivider(width: 1),
+                    Expanded(child: _responsePane()),
+                  ],
+                );
+              }
+              return DefaultTabController(
+                length: 2,
+                child: Column(
+                  children: [
+                    const TabBar(
+                      labelColor: MolanTheme.mint,
+                      unselectedLabelColor: MolanTheme.textDim,
+                      indicatorColor: MolanTheme.mint,
+                      labelStyle: TextStyle(fontSize: 12),
+                      tabs: [Tab(text: '请求'), Tab(text: '响应')],
+                    ),
+                    Expanded(
+                      child: TabBarView(
+                        children: [_requestPane(), _responsePane()],
                       ),
+                    ),
                   ],
                 ),
-              ),
-              const VerticalDivider(width: 1),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (_error.isNotEmpty)
-                        Text(_error,
-                            style: const TextStyle(fontSize: 12, color: Color(0xFFFF9AA8)))
-                      else if (_resp.isEmpty)
-                        const Text('点「发送」看响应',
-                            style: TextStyle(fontSize: 12, color: MolanTheme.textDim))
-                      else ...[
-                        Text(
-                          '${_resp['status']} · ${(_resp['durationMs'] as num?)?.toStringAsFixed(0) ?? '-'} ms · ${_resp['mime']}',
-                          style: const TextStyle(fontSize: 12, color: MolanTheme.mint),
-                        ),
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          height: 120,
-                          child: CodeView(
-                            source: ((_resp['headers'] as List?) ?? const [])
-                                .whereType<List>()
-                                .map((h) => '${h[0]}: ${h.length > 1 ? h[1] : ''}')
-                                .join('\n'),
-                            lang: 'text',
-                            maxHeight: 120,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Expanded(
-                          child: CodeView(
-                            source: CodeHighlighter.pretty('${_resp['body'] ?? ''}'),
-                            lang: 'json',
-                            maxHeight: double.infinity,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ],
+              );
+            },
           ),
         ),
       ],
     );
   }
+
+  Widget _requestPane() => ListView(
+        padding: const EdgeInsets.all(10),
+        children: [
+          _label('查询参数（每行 key=value，可用 {{变量}}）'),
+          _field(_params, 3, 'page=1\nsize=20'),
+          const SizedBox(height: 10),
+          _label('请求头（每行 Key: Value）'),
+          _field(_headers, 3, 'Content-Type: application/json'),
+          const SizedBox(height: 10),
+          _label('请求体'),
+          _field(_body, 4, '{"name":"molan"}'),
+          if (_vars.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text('可用环境变量：${_vars.keys.join("、")}',
+                  style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
+            ),
+        ],
+      );
+
+  Widget _responsePane() => ListView(
+        padding: const EdgeInsets.all(10),
+        children: [
+          if (_error.isNotEmpty)
+            Text(_error, style: const TextStyle(fontSize: 12, color: Color(0xFFFF9AA8)))
+          else if (_resp.isEmpty)
+            const Text('点「发送」看响应',
+                style: TextStyle(fontSize: 12, color: MolanTheme.textDim))
+          else ...[
+            Text(
+              '${_resp['status']} · ${(_resp['durationMs'] as num?)?.toStringAsFixed(0) ?? '-'} ms · ${_resp['mime']}',
+              style: const TextStyle(fontSize: 12, color: MolanTheme.mint),
+            ),
+            const SizedBox(height: 8),
+            CodeView(
+              source: ((_resp['headers'] as List?) ?? const [])
+                  .whereType<List>()
+                  .map((h) => '${h[0]}: ${h.length > 1 ? h[1] : ''}')
+                  .join('\n'),
+              lang: 'text',
+              maxHeight: 140,
+            ),
+            const SizedBox(height: 8),
+            CodeView(
+              source: CodeHighlighter.pretty('${_resp['body'] ?? ''}'),
+              lang: 'json',
+              maxHeight: double.infinity,
+            ),
+          ],
+        ],
+      );
 
   Widget _label(String text) => Padding(
         padding: const EdgeInsets.only(bottom: 4),

@@ -1,0 +1,436 @@
+import 'package:flutter/material.dart';
+
+import '../api.dart';
+import '../collections_page.dart';
+import '../core_bridge.dart';
+import '../device_page.dart';
+import '../env_page.dart';
+import '../history_page.dart';
+import '../native.dart';
+import '../rest_page.dart';
+import '../settings_page.dart';
+import '../theme.dart';
+import 'mobile_tools.dart';
+import 'mobile_workbench.dart';
+
+/// 手机版外壳：底部四个页签（抓包 / 工具 / 集合 / 我的）+ 顶部状态条。
+/// 电脑版那套五段式（活动栏 + 标签栏 + 状态栏）在手机上放不下，这里整套换成移动布局。
+class MobileShell extends StatefulWidget {
+  const MobileShell({super.key, this.version = '0.8.0'});
+
+  final String version;
+
+  @override
+  State<MobileShell> createState() => _MobileShellState();
+}
+
+class _MobileShellState extends State<MobileShell> {
+  final _api = CoreApi();
+  int _index = 0;
+  bool _online = false;
+  bool _booting = true;
+  String _bootMessage = '正在准备核心…';
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _boot();
+  }
+
+  @override
+  void dispose() {
+    _api.close();
+    super.dispose();
+  }
+
+  /// 首次启动：先要权限，再拉核心，最后才让界面开始抓。
+  Future<void> _boot() async {
+    setState(() {
+      _booting = true;
+      _bootMessage = '正在申请权限…';
+    });
+    final perms = await NativeHost.ensurePermissions();
+    if (!mounted) return;
+    final denied = perms.entries.where((e) => !e.value).map((e) => e.key).toList();
+    setState(() => _bootMessage = denied.isEmpty ? '权限已就绪，正在启动核心…' : '有权限没给，核心先照常启动…');
+
+    final ok = await CoreBridge.ensureStarted();
+    if (!mounted) return;
+    setState(() {
+      _booting = false;
+      _online = ok;
+      _bootMessage = ok ? CoreBridge.status : '核心没起来：${CoreBridge.status}';
+    });
+  }
+
+  Future<void> _refreshHealth() async {
+    try {
+      await _api.health();
+      if (mounted) setState(() => _online = true);
+    } catch (_) {
+      if (mounted) setState(() => _online = false);
+    }
+  }
+
+  void _push(String title, Widget child) {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => Scaffold(
+        appBar: AppBar(
+          title: Text(title, style: const TextStyle(fontSize: 15)),
+          backgroundColor: MolanTheme.inkSoft,
+        ),
+        body: child,
+      ),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_booting) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const SizedBox(
+                width: 26,
+                height: 26,
+                child: CircularProgressIndicator(strokeWidth: 2, color: MolanTheme.mint),
+              ),
+              const SizedBox(height: 14),
+              Text(_bootMessage,
+                  style: const TextStyle(fontSize: 12, color: MolanTheme.textDim)),
+            ],
+          ),
+        ),
+      );
+    }
+    final pages = [
+      MobileWorkbench(
+        api: _api,
+        query: _query,
+        online: _online,
+        onSearch: (v) => setState(() => _query = v),
+        onOpenSettings: () => setState(() => _index = 3),
+      ),
+      MobileTools(
+        api: _api,
+        onOpen: _push,
+      ),
+      CollectionsPage(api: _api),
+      _profile(),
+    ];
+    return Scaffold(
+      appBar: _appBar(),
+      body: IndexedStack(index: _index, children: pages),
+      bottomNavigationBar: NavigationBar(
+        backgroundColor: MolanTheme.inkSoft,
+        indicatorColor: MolanTheme.mint.withValues(alpha: 0.18),
+        selectedIndex: _index,
+        height: 58,
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+        onDestinationSelected: (i) => setState(() => _index = i),
+        destinations: const [
+          NavigationDestination(
+              icon: Icon(Icons.list_alt_outlined, size: 20),
+              selectedIcon: Icon(Icons.list_alt, size: 20, color: MolanTheme.mint),
+              label: '抓包'),
+          NavigationDestination(
+              icon: Icon(Icons.handyman_outlined, size: 20),
+              selectedIcon: Icon(Icons.handyman, size: 20, color: MolanTheme.mint),
+              label: '工具'),
+          NavigationDestination(
+              icon: Icon(Icons.folder_outlined, size: 20),
+              selectedIcon: Icon(Icons.folder, size: 20, color: MolanTheme.mint),
+              label: '集合'),
+          NavigationDestination(
+              icon: Icon(Icons.person_outline, size: 20),
+              selectedIcon: Icon(Icons.person, size: 20, color: MolanTheme.mint),
+              label: '我的'),
+        ],
+      ),
+    );
+  }
+
+  PreferredSizeWidget _appBar() => AppBar(
+        backgroundColor: MolanTheme.inkSoft,
+        elevation: 0,
+        titleSpacing: 12,
+        title: Row(
+          children: [
+            Container(
+              width: 24,
+              height: 24,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: MolanTheme.ink,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: MolanTheme.mint),
+              ),
+              child: const Text('M',
+                  style: TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w700, color: MolanTheme.mint)),
+            ),
+            const SizedBox(width: 8),
+            const Text('墨澜', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: MolanTheme.ink,
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: MolanTheme.inkLine),
+              ),
+              child: Text(
+                _online ? '在线' : '离线',
+                style: TextStyle(
+                    fontSize: 10, color: _online ? MolanTheme.mint : MolanTheme.danger),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: '根证书',
+            onPressed: () => _push('根证书', _CertPage(api: _api)),
+            icon: const Icon(Icons.verified_user_outlined, size: 20),
+          ),
+          PopupMenuButton<String>(
+            tooltip: '更多',
+            onSelected: (v) {
+              switch (v) {
+                case 'rest':
+                  _push('REST API', RestPage(api: _api));
+                  break;
+                case 'env':
+                  _push('环境变量', EnvPage(api: _api));
+                  break;
+                case 'history':
+                  _push('历史记录', HistoryPage(api: _api));
+                  break;
+                case 'device':
+                  _push('设备接入', DevicePage(proxyAddress: CoreBridge.proxyAddr));
+                  break;
+                case 'refresh':
+                  _refreshHealth();
+                  break;
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'rest', child: Text('REST API 调试', style: TextStyle(fontSize: 13))),
+              PopupMenuItem(value: 'env', child: Text('环境变量', style: TextStyle(fontSize: 13))),
+              PopupMenuItem(value: 'history', child: Text('历史记录', style: TextStyle(fontSize: 13))),
+              PopupMenuItem(value: 'device', child: Text('设备接入', style: TextStyle(fontSize: 13))),
+              PopupMenuItem(value: 'refresh', child: Text('重新检查核心', style: TextStyle(fontSize: 13))),
+            ],
+          ),
+        ],
+      );
+
+  Widget _profile() {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+      children: [
+        _card(
+          icon: Icons.security_outlined,
+          title: '权限',
+          subtitle: '首次启动已自动申请，可以在这里补授',
+          trailing: TextButton(
+            onPressed: () async {
+              await NativeHost.ensurePermissions(force: true);
+              await _refreshHealth();
+              if (mounted) setState(() {});
+            },
+            child: const Text('重新申请', style: TextStyle(fontSize: 12)),
+          ),
+          child: _permBlock(),
+        ),
+        const SizedBox(height: 10),
+        _card(
+          icon: Icons.settings_outlined,
+          title: '设置',
+          subtitle: '保存位置、检测更新、运行时、导入证书',
+          child: SizedBox(
+            height: 460,
+            child: SettingsPage(api: _api, currentVersion: widget.version),
+          ),
+        ),
+        const SizedBox(height: 10),
+        _card(
+          icon: Icons.info_outline,
+          title: '关于',
+          subtitle: '墨澜 Molan-Req v${widget.version} · 核心 ${CoreBridge.status}',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('代理 ${CoreBridge.proxyAddr} · 控制接口 ${CoreBridge.apiAddr}',
+                  style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
+              const SizedBox(height: 6),
+              const Text(
+                '手机上没有系统级代理开关，需要在 Wi-Fi 设置里手动填代理地址；'
+                'VPN 方式的应用内接管还没做。',
+                style: TextStyle(fontSize: 11, color: MolanTheme.textDim),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _permBlock() {
+    return FutureBuilder<Map<String, bool>>(
+      future: NativeHost.permissionState(),
+      builder: (context, snap) {
+        final data = snap.data ?? const <String, bool>{};
+        if (data.isEmpty) {
+          return const Text('这台设备不需要额外权限',
+              style: TextStyle(fontSize: 11, color: MolanTheme.textDim));
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final e in data.entries)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  children: [
+                    Icon(e.value ? Icons.check_circle_outline : Icons.error_outline,
+                        size: 13,
+                        color: e.value ? MolanTheme.mint : MolanTheme.danger),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(NativeHost.label(e.key),
+                          style: const TextStyle(fontSize: 11)),
+                    ),
+                    Text(e.value ? '已授予' : '未授予',
+                        style: TextStyle(
+                            fontSize: 11,
+                            color: e.value ? MolanTheme.mint : MolanTheme.danger)),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                TextButton(
+                  onPressed: NativeHost.openAppSettings,
+                  child: const Text('去系统设置', style: TextStyle(fontSize: 12)),
+                ),
+                TextButton(
+                  onPressed: NativeHost.openWifiSettings,
+                  child: const Text('Wi-Fi 设置', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _card({
+    required IconData icon,
+    required String title,
+    String? subtitle,
+    Widget? trailing,
+    Widget? child,
+  }) =>
+      Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: MolanTheme.inkSoft,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: MolanTheme.inkLine),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 16, color: MolanTheme.mint),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(title,
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                ),
+                if (trailing != null) trailing,
+              ],
+            ),
+            if (subtitle != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 2, left: 24),
+                child: Text(subtitle,
+                    style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
+              ),
+            if (child != null)
+              Padding(padding: const EdgeInsets.only(top: 10), child: child),
+          ],
+        ),
+      );
+}
+
+/// 手机上的根证书页：看内容、复制、导出。
+class _CertPage extends StatefulWidget {
+  const _CertPage({required this.api});
+
+  final CoreApi api;
+
+  @override
+  State<_CertPage> createState() => _CertPageState();
+}
+
+class _CertPageState extends State<_CertPage> {
+  String _pem = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final pem = await widget.api.caPemText();
+      if (mounted) setState(() => _pem = pem);
+    } catch (e) {
+      if (mounted) setState(() => _pem = '读取失败：$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '手机上装根证书：下载后到「设置 → 安全 → 加密与凭据 → 安装证书 → CA 证书」导入。'
+            'Android 7 起应用默认不信任用户证书，第三方应用抓包需要在目标应用里单独放行。',
+            style: TextStyle(fontSize: 11, color: MolanTheme.textDim),
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: MolanTheme.ink,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: MolanTheme.inkLine),
+              ),
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  _pem.isEmpty ? '加载中…' : _pem,
+                  style: const TextStyle(fontSize: 10, fontFamily: 'monospace'),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
