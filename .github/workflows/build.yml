@@ -16,6 +16,8 @@ jobs:
   test:
     name: cargo test（核心 + 加固）
     runs-on: ubuntu-latest
+    # 反调试那类系统调用在容器里可能挂住，给个上限别拖死整个 run
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

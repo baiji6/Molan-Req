@@ -100,10 +100,16 @@ final lib = DynamicLibrary.open(outPath); // 再 dlopen 核心
 
 | 位 | 含义 |
 | --- | --- |
-| `0x1` | `ptrace(PTRACE_TRACEME)` 失败 → 已被跟踪（直接走 `svc 0`/`syscall`，不依赖 libc） |
-| `0x2` | `/proc/self/status` 里 `TracerPid` 非 0 |
+| `0x1` | 保留位（语义已并入 `0x2`，见下面的坑） |
+| `0x2` | `/proc/self/status` 里 `TracerPid` 非 0 → 有调试器 attach |
 | `0x4` | 存在 `MOLAN_DEBUG` / `FRIDA_INJECT` / `LD_PRELOAD` |
 | `0x8` | 模拟器特征（`sdk_gphone` / `goldfish` / `ranchu` / `emulator` / `vbox`） |
+
+> **踩过的坑**：最早用 `ptrace(PTRACE_TRACEME)` 直接探测（自己写 `syscall`，不引 libc）。
+> 本机返回 `-1` 一切正常，但 GitHub Actions 的 runner 上它**成功**了——
+> 于是测试进程被父进程 tie 住，之后收到任何信号（包括 `SIGCHLD`）都会停下来等 tracer，
+> job 就这么挂了 18 分钟直到超时。`PTRACE_TRACEME` 是「设置状态」而不是「查询状态」，
+> 放进长驻进程里是有毒的。现在只读 `TracerPid`，语义等价且无副作用。
 
 只做「记录 + 界面提示」，**默认不因为检测到调试就退出**——自己人调 bug 也要能跑。
 真要强对抗，改成返回非 0 就拒绝加载即可（一行的事）。
@@ -128,7 +134,7 @@ release {
 | 能力 | 墨澜 0.9.0 | 360 加固 / 梆梆 |
 | --- | --- | --- |
 | SO 加密 + 运行时解密 | ✅ 自研，AES-256-GCM | ✅ |
-| 反调试 | ✅ ptrace/TracerPid/环境变量 | ✅ 加上内联汇编花指令、SVC 直调 |
+| 反调试 | ✅ TracerPid / 环境变量 / 模拟器 | ✅ 加上内联汇编花指令、SVC 直调 |
 | 完整性校验 | ✅ 明文摘要 + AAD | ✅ 分段校验 + 自校验 |
 | 代码虚拟化 | ⚠️ 原型（关键算法） | ✅ 方法级 VMP |
 | DEX 整体加密壳 | ❌ 没做 | ✅ |

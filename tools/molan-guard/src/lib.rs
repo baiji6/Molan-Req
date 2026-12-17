@@ -203,7 +203,10 @@ pub fn unpack_with_key(pak: &[u8], key: &MolanKey) -> Result<(Vec<u8>, Flags), G
 
 /// 环境检查结果：0 干净，非 0 是可疑原因位。
 pub mod envcheck {
-    /// 检测到被 ptrace 跟踪。
+    /// 保留位：早期版本用 `ptrace(PTRACE_TRACEME)` 探测，
+    /// 但这个调用一旦成功，本进程就被父进程 tie 住，任何信号（含 SIGCHLD）
+    /// 都会让它停下来等 tracer 继续，在 CI / 容器里直接死锁。
+    /// 现在只用 `/proc/self/status` 的 TracerPid，这里留位不占语义。
     pub const TRACED: i32 = 1 << 0;
     /// `/proc/self/status` 里 TracerPid 非 0。
     pub const TRACER_PID: i32 = 1 << 1;
@@ -217,15 +220,9 @@ pub mod envcheck {
 pub fn check_env() -> i32 {
     let mut flags = 0;
 
-    // Linux 上 ptrace(PTRACE_TRACEME) 在已被跟踪时返回 -1
-    #[cfg(target_os = "linux")]
-    unsafe {
-        // PTRACE_TRACEME = 0
-        if libc_ptrace_traceme() == -1 {
-            flags |= envcheck::TRACED;
-        }
-    }
-
+    // 只读 TracerPid：调试器一旦 attach 就非 0。
+    // 故意不调 PTRACE_TRACEME —— 它成功会把本进程设成被跟踪状态，
+    // 之后收到任何信号都会停在 tracer 那里，测试/CI 里会永久挂住。
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
         for line in status.lines() {
             if let Some(rest) = line.strip_prefix("TracerPid:") {
@@ -261,43 +258,6 @@ pub fn check_env() -> i32 {
     }
 
     flags
-}
-
-#[cfg(target_os = "linux")]
-unsafe fn libc_ptrace_traceme() -> i64 {
-    // 不引入 libc crate，直接走 syscall：x86_64 = 101(110)，aarch64 = 117(117)
-    #[cfg(target_arch = "x86_64")]
-    {
-        let ret: i64;
-        std::arch::asm!(
-            "syscall",
-            inlateout("rax") 101i64 => ret,
-            in("rdi") 0i64,
-            in("rsi") 0i64,
-            in("rdx") 0i64,
-            in("r10") 0i64,
-            lateout("rcx") _,
-            lateout("r11") _,
-        );
-        ret
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        let ret: i64;
-        std::arch::asm!(
-            "svc 0",
-            inlateout("x8") 117i64 => ret,
-            in("x0") 0i64,
-            in("x1") 0i64,
-            in("x2") 0i64,
-            in("x3") 0i64,
-        );
-        ret
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        -1
-    }
 }
 
 #[cfg(target_os = "android")]
