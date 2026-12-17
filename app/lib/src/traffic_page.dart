@@ -52,7 +52,7 @@ class _TrafficPageState extends State<TrafficPage> {
       setState(() {
         if (page.records.isNotEmpty) {
           _records.insertAll(0, page.records.reversed);
-          _latest = page.latest;
+          _latest = page.next;
         }
         _status = '已连接 ${_api.baseUrl} · ${_records.length} 条';
       });
@@ -83,8 +83,8 @@ class _TrafficPageState extends State<TrafficPage> {
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.platformLabel.isEmpty
-            ? 'rea-cross 抓包'
-            : 'rea-cross 抓包 · ${widget.platformLabel}'),
+            ? 'Molan-Req 抓包'
+            : 'Molan-Req 抓包 · ${widget.platformLabel}'),
         actions: [
           IconButton(
             tooltip: _paused ? '继续' : '暂停',

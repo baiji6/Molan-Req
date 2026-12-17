@@ -67,9 +67,12 @@ class _ShellState extends State<Shell> {
     try {
       final h = await _api.health();
       if (!mounted) return;
+      // 核心可能绑在 0.0.0.0，界面要显示局域网 IP 而不是 0.0.0.0
+      final lan = (h['lan'] as List? ?? const []).map((e) => '$e').toList();
       setState(() {
         _online = true;
         _total = (h['records'] as num?)?.toInt() ?? _total;
+        _address = displayProxyAddress(h['proxy'] as String? ?? _address, lan);
       });
     } catch (_) {
       if (mounted) setState(() => _online = false);

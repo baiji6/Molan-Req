@@ -42,7 +42,7 @@ class _SessionDetailState extends State<SessionDetail> {
       final map = (body['notes'] as Map?)?.cast<String, dynamic>() ?? const {};
       final text = '${map['${widget.record.id}'] ?? ''}';
       if (!mounted) return;
-      setState(() => _note.text = text == 'null' ? '' : text);
+      setState(() => _note.text = text);
     } catch (_) {
       // 备注读不到不影响其他 Tab
     }

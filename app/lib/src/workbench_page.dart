@@ -104,7 +104,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
       setState(() {
         if (page.records.isNotEmpty) {
           _records.insertAll(0, page.records.reversed);
-          _latest = page.latest;
+          _latest = page.next;
         }
         _message = '';
       });

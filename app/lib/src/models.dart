@@ -195,6 +195,8 @@ class PendingSession {
     required this.method,
     required this.url,
     required this.bodyLen,
+    this.headers = const [],
+    this.bodyPreview = '',
   });
 
   final int id;
@@ -202,10 +204,20 @@ class PendingSession {
   final String url;
   final int bodyLen;
 
+  /// 挂起时的请求头，断点编辑器打开就能改
+  final List<List<String>> headers;
+
+  /// 请求体前 8KB 的可读预览
+  final String bodyPreview;
+
   factory PendingSession.fromJson(Map<String, dynamic> json) => PendingSession(
         id: (json['id'] as num?)?.toInt() ?? 0,
         method: json['method'] as String? ?? '',
         url: json['url'] as String? ?? '',
         bodyLen: (json['body_len'] as num?)?.toInt() ?? 0,
+        headers: (json['headers'] as List? ?? const [])
+            .map((e) => (e as List).map((v) => '$v').toList())
+            .toList(),
+        bodyPreview: json['body_preview'] as String? ?? '',
       );
 }

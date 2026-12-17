@@ -26,7 +26,7 @@ class MobileTools extends StatelessWidget {
       (Icons.send_outlined, 'REST API', '发一个独立请求，支持 {{变量}}', RestPage(api: api)),
       (Icons.tune, '环境变量', '给 REST 和集合用的键值对', EnvPage(api: api)),
       (Icons.history, '历史记录', '关掉重开也还在', HistoryPage(api: api)),
-      (Icons.phone_iphone, '设备接入', '代理地址与证书安装步骤', const DevicePage()),
+      (Icons.phone_iphone, '设备接入', '代理地址与证书安装步骤', const DevicePage(local: true)),
     ];
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),

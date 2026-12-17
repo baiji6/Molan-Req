@@ -25,7 +25,9 @@ class CoreApi {
   Future<Map<String, dynamic>> health() async =>
       jsonDecode(await _read('GET', '/api/health')) as Map<String, dynamic>;
 
-  Future<({List<CaptureRecord> records, int latest})> fetch({
+  /// 拉一批记录。游标 `next` 是本批最后一条的 id，下一次要接着用它当 since；
+  /// 用 `latest` 当游标会一次跳过中间没取完的记录。
+  Future<({List<CaptureRecord> records, int next, int latest})> fetch({
     int since = 0,
     int limit = 500,
   }) async {
@@ -34,7 +36,9 @@ class CoreApi {
     final list = (body['records'] as List? ?? const [])
         .map((e) => CaptureRecord.fromJson((e as Map).cast<String, dynamic>()))
         .toList();
-    return (records: list, latest: (body['latest'] as num?)?.toInt() ?? 0);
+    final latest = (body['latest'] as num?)?.toInt() ?? 0;
+    final next = (body['next'] as num?)?.toInt() ?? since;
+    return (records: list, next: next == 0 ? since : next, latest: latest);
   }
 
   Future<String> har() => _read('GET', '/api/har');
@@ -98,10 +102,26 @@ extension CoreApiExtra on CoreApi {
   Future<Map<String, dynamic>> pending() async =>
       jsonDecode(await _read('GET', '/api/pending')) as Map<String, dynamic>;
 
-  Future<Map<String, dynamic>> resolvePending(int id,
-          {String action = 'resume', int status = 200}) async =>
-      jsonDecode(await _read(
-          'POST', '/api/pending/resume?id=$id&action=$action&status=$status')) as Map<String, dynamic>;
+  /// 放行/中止一个断点请求。
+  ///
+  /// [headers] 给了就整包替换成编辑后的请求头，[body] 给了就替换请求体
+  /// （空字符串表示清空 body）；不传则保持原样透传。
+  Future<Map<String, dynamic>> resolvePending(
+    int id, {
+    String action = 'resume',
+    int status = 200,
+    List<List<String>>? headers,
+    String? body,
+  }) {
+    final payload = <String, dynamic>{
+      'id': id,
+      'action': action,
+      'status': status,
+    };
+    if (headers != null) payload['headers'] = headers;
+    if (body != null) payload['body'] = body;
+    return _postJson('/api/pending/resume', payload);
+  }
 
   Future<Map<String, dynamic>> replay(int id) async =>
       jsonDecode(await _read('POST', '/api/replay?id=$id')) as Map<String, dynamic>;
@@ -138,4 +158,16 @@ extension CoreApiExtra on CoreApi {
 
   Future<Map<String, dynamic>> savePrefs(Map<String, dynamic> value) =>
       _postJson('/api/prefs', value);
+}
+
+/// 核心绑 `0.0.0.0`（默认）时，界面不能直接把 `0.0.0.0:9090` 给用户看：
+/// 手机要填的是电脑的局域网 IP，填 0.0.0.0 是连不上的。
+String displayProxyAddress(String bound, List<String> lan) {
+  final port = bound.split(':').last;
+  final wildcard = bound.startsWith('0.0.0.0') ||
+      bound.startsWith('[::]') ||
+      bound.startsWith('::');
+  if (!wildcard) return bound;
+  if (lan.isEmpty) return '本机 IP:$port（没探到网卡地址，请看系统网络设置）';
+  return '${lan.first}:$port';
 }

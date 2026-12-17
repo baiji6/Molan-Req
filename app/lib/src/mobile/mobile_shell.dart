@@ -16,7 +16,7 @@ import 'mobile_workbench.dart';
 /// 手机版外壳：底部四个页签（抓包 / 工具 / 集合 / 我的）+ 顶部状态条。
 /// 电脑版那套五段式（活动栏 + 标签栏 + 状态栏）在手机上放不下，这里整套换成移动布局。
 class MobileShell extends StatefulWidget {
-  const MobileShell({super.key, this.version = '0.8.0'});
+  const MobileShell({super.key, this.version = '0.8.1'});
 
   final String version;
 
@@ -50,6 +50,8 @@ class _MobileShellState extends State<MobileShell> {
       _booting = true;
       _bootMessage = '正在申请权限…';
     });
+    // 等首帧画完再要权限：Activity 还没 resume 时弹框，部分 ROM 会直接吞掉
+    await WidgetsBinding.instance.endOfFrame;
     final perms = await NativeHost.ensurePermissions();
     if (!mounted) return;
     final denied = perms.entries.where((e) => !e.value).map((e) => e.key).toList();
@@ -210,7 +212,8 @@ class _MobileShellState extends State<MobileShell> {
                   _push('历史记录', HistoryPage(api: _api));
                   break;
                 case 'device':
-                  _push('设备接入', DevicePage(proxyAddress: CoreBridge.proxyAddr));
+                  _push('设备接入',
+                    DevicePage(proxyAddress: CoreBridge.proxyAddr, local: true));
                   break;
                 case 'refresh':
                   _refreshHealth();

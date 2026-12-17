@@ -106,11 +106,16 @@ class MainActivity : FlutterActivity() {
             return
         }
         pendingResult = result
-        try {
-            requestPermissions(need.toTypedArray(), requestCode)
-        } catch (e: Exception) {
-            pendingResult = null
-            result.error("request_failed", e.message, null)
+        // 必须等窗口 resume 之后再弹：在 onCreate / 首帧里直接 requestPermissions，
+        // 部分 ROM（vivo / MIUI）会静默丢掉，用户一个授权框都看不到。
+        val permissions = need.toTypedArray()
+        window.decorView.post {
+            try {
+                requestPermissions(permissions, requestCode)
+            } catch (e: Exception) {
+                pendingResult = null
+                result.error("request_failed", e.message, null)
+            }
         }
     }
 
