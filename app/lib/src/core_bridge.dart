@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:ffi';
-import 'dart:io' show File, Platform;
+import 'dart:io' show Directory, File, Platform;
 
 import 'package:flutter/services.dart' show rootBundle;
 

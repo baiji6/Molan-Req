@@ -32,13 +32,13 @@ class RestPage extends StatefulWidget {
 
 /// 请求头/参数表格里的一行。
 class _Row {
-  _Row({String key = '', String value = '', this.enabled = true})
+  _Row({String key = '', String value = ''})
       : key = TextEditingController(text: key),
         value = TextEditingController(text: value);
 
   final TextEditingController key;
   final TextEditingController value;
-  bool enabled;
+  bool enabled = true;
 
   void dispose() {
     key.dispose();
