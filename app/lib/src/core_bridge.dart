@@ -1,12 +1,17 @@
 import 'dart:convert';
 import 'dart:ffi';
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
+
+import 'package:flutter/services.dart' show rootBundle;
 
 import 'api.dart';
 import 'native.dart';
 
-/// Android 上核心是 `libmolan_core.so`，用 FFI 直接在应用进程里跑，
-/// 不需要再额外装一个可执行文件，也不受「不能 exec 二进制」的限制。
+/// Android 上核心是 `libmolan_core.so`，但**不直接进 APK**：
+/// 构建期用自研加固工具把它 AES-256-GCM 加密成 `molan_core-<abi>.pak`，
+/// 运行时先调 `libmolan_guard.so` 解到应用私有目录，再 `dlopen` 映射。
+/// 这样静态解包只能拿到密文，改动一个字节就会因为 GCM 校验失败而拒载。
+///
 /// 桌面端仍然由外部进程提供核心，这里只做健康检查。
 class CoreBridge {
   static const proxyAddr = '127.0.0.1:9090';
@@ -14,24 +19,45 @@ class CoreBridge {
 
   static bool _started = false;
   static String _status = '未启动';
+  static String _guardStatus = '未检查';
 
   static String get status => _status;
 
+  /// 加固层自检结果（反调试 / 模拟器 / 摘要校验）。
+  static String get guardStatus => _guardStatus;
+
   static bool get embedded => Platform.isAndroid;
 
-  /// 手机端：先把核心拉起来；已经在跑（热重启）就直接复用。
+  /// 当前 ABI 对应的核心密文路径（Flutter 资源里）。
+  static String get _pakName {
+    if (!Platform.isAndroid) return '';
+    final abi = switch (Abi.current()) {
+      Abi.androidArm => 'armeabi-v7a',
+      _ => 'arm64-v8a',
+    };
+    return 'assets/runtime/molan_core-$abi.pak';
+  }
+
+  /// 手机端：解密核心 → 拉起核心；已经在跑（热重启）就直接复用。
   static Future<bool> ensureStarted() async {
     if (!Platform.isAndroid) return _waitHealthy();
     if (_started && await _waitHealthy(seconds: 2)) return true;
 
     try {
-      final lib = DynamicLibrary.open('libmolan_core.so');
+      final dirs = await NativeHost.paths();
+      final dataDir = '${dirs['files'] ?? '.'}/core';
+
+      final soPath = await _unpackCore(dataDir);
+      if (soPath == null) {
+        _status = '核心解密失败：$_guardStatus';
+        return false;
+      }
+
+      final lib = DynamicLibrary.open(soPath);
       final start = lib.lookupFunction<
           Int32 Function(Pointer<Char>, Pointer<Char>, Pointer<Char>),
           int Function(Pointer<Char>, Pointer<Char>, Pointer<Char>)>('molan_start');
 
-      final dirs = await NativeHost.paths();
-      final dataDir = '${dirs['files'] ?? '.'}/core';
       final args = [_str(proxyAddr), _str(apiAddr), _str(dataDir)];
       final rc = start(args[0], args[1], args[2]);
       for (final p in args) {
@@ -39,7 +65,7 @@ class CoreBridge {
       }
       _started = rc == 0;
       _status = switch (rc) {
-        0 => '核心已在进程内启动',
+        0 => '核心已在进程内启动 · $_guardStatus',
         -1 => '核心启动失败：路径参数无效',
         -2 => '核心启动失败：线程创建失败',
         _ => '核心启动失败：返回 $rc',
@@ -50,6 +76,44 @@ class CoreBridge {
       return false;
     }
     return _waitHealthy();
+  }
+
+  /// 把 assets 里的密文解到私有目录，返回 `.so` 路径；失败返回 null 并把原因写进 [_guardStatus]。
+  static Future<String?> _unpackCore(String dataDir) async {
+    final outDir = Directory('$dataDir/lib');
+    await outDir.create(recursive: true);
+    final soPath = '${outDir.path}/libmolan_core.so';
+
+    final guard = DynamicLibrary.open('libmolan_guard.so');
+    final unpack = guard.lookupFunction<
+        Int32 Function(Pointer<Char>, Pointer<Char>),
+        int Function(Pointer<Char>, Pointer<Char>)>('molan_unpack');
+    final checkEnv = guard.lookupFunction<Int32 Function(), int Function()>('molan_check_env');
+    final version = guard.lookupFunction<Uint32 Function(), int Function()>('molan_guard_version');
+
+    final envFlags = checkEnv();
+    _guardStatus = 'guard 0.${(version() >> 16) & 0xFFFF}'
+        '${envFlags == 0 ? ' · 环境干净' : ' · 可疑位 $envFlags'}';
+
+    // 已经解过一次且大小对得上就跳过（冷启动省一次 5MB 写盘）
+    final pak = await rootBundle.load(_pakName);
+    final tmpPak = File('${outDir.path}/core.pak');
+    final needUnpack = !await File(soPath).exists();
+    if (needUnpack || await tmpPak.length() != pak.lengthInBytes) {
+      await tmpPak.writeAsBytes(pak.buffer.asUint8List(), flush: true);
+      final pPak = _str(tmpPak.path);
+      final pOut = _str(soPath);
+      final rc = unpack(pPak, pOut);
+      _free(pPak);
+      _free(pOut);
+      if (rc != 0) {
+        _guardStatus = '$_guardStatus · 解包失败码 $rc';
+        return null;
+      }
+      // 解出来的密文副本没必要留
+      await tmpPak.delete();
+    }
+    return soPath;
   }
 
   /// 轮询控制接口，确认能通再让界面开始拉数据。

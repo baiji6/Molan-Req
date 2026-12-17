@@ -7,7 +7,7 @@ import 'src/mobile/mobile_shell.dart';
 import 'src/shell.dart';
 import 'src/theme.dart';
 
-const kVersion = '0.8.1';
+const kVersion = '0.9.0';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();

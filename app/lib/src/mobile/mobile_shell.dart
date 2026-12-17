@@ -16,7 +16,7 @@ import 'mobile_workbench.dart';
 /// 手机版外壳：底部四个页签（抓包 / 工具 / 集合 / 我的）+ 顶部状态条。
 /// 电脑版那套五段式（活动栏 + 标签栏 + 状态栏）在手机上放不下，这里整套换成移动布局。
 class MobileShell extends StatefulWidget {
-  const MobileShell({super.key, this.version = '0.8.1'});
+  const MobileShell({super.key, this.version = '0.9.0'});
 
   final String version;
 
@@ -270,9 +270,12 @@ class _MobileShellState extends State<MobileShell> {
               Text('代理 ${CoreBridge.proxyAddr} · 控制接口 ${CoreBridge.apiAddr}',
                   style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
               const SizedBox(height: 6),
+              Text('加固层 ${CoreBridge.guardStatus}',
+                  style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
+              const SizedBox(height: 6),
               const Text(
                 '手机上没有系统级代理开关，需要在 Wi-Fi 设置里手动填代理地址；'
-                'VPN 方式的应用内接管还没做。',
+                'VPN 方式的应用内接管还没做（复刻中）。',
                 style: TextStyle(fontSize: 11, color: MolanTheme.textDim),
               ),
             ],
@@ -325,6 +328,15 @@ class _MobileShellState extends State<MobileShell> {
                   onPressed: NativeHost.openWifiSettings,
                   child: const Text('Wi-Fi 设置', style: TextStyle(fontSize: 12)),
                 ),
+                if (data['special.ALL_FILES'] == false)
+                  TextButton(
+                    onPressed: () async {
+                      await NativeHost.requestAllFiles();
+                      if (mounted) setState(() {});
+                    },
+                    child: const Text('开启所有文件访问',
+                        style: TextStyle(fontSize: 12, color: MolanTheme.mint)),
+                  ),
               ],
             ),
           ],

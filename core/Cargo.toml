@@ -1,6 +1,6 @@
 [package]
 name = "reacross-core"
-version = "0.8.1"
+version = "0.9.0"
 edition = "2021"
 description = "MITM capture core for rea-cross: root CA, leaf issuance, HTTP/HTTPS interception, structured records, HAR export"
 

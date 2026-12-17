@@ -73,8 +73,23 @@ class NativeHost {
         return '写入存储（导出 HAR）';
       case 'android.permission.INTERNET':
         return '网络（抓包核心监听与转发）';
+      case 'special.ALL_FILES':
+        return '所有文件访问（导出 HAR / 备份）';
       default:
         return key.split('.').last;
+    }
+  }
+
+  /// 「管理所有文件」是特殊权限，只能跳系统页面由用户手动开。
+  static Future<Map<String, bool>> requestAllFiles() async {
+    if (!isMobile) return const {};
+    try {
+      final r = await _ch.invokeMapMethod<String, dynamic>('requestAllFiles');
+      return _asBoolMap(r);
+    } on PlatformException {
+      return const {};
+    } on MissingPluginException {
+      return const {};
     }
   }
 

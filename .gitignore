@@ -1,5 +1,6 @@
 # Rust
 core/target/
+tools/molan-guard/target/
 data/
 *.log
 
@@ -12,6 +13,11 @@ app/**/.gradle/
 app/ios/Pods/
 app/macos/Pods/
 app/.packages
+
+# 构建时按 ABI 放进去的核心密文（别提交）
+app/assets/runtime/*.pak
+packaging/android/assets/*.pak
+packaging/android/jniLibs/
 
 # 平台脚手架由 scripts/bootstrap_platforms.sh 生成，按需再提交
 app/android/

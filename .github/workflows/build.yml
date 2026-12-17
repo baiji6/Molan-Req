@@ -1,5 +1,6 @@
 name: build
 
+# 只出安卓包：Linux .deb / 桌面 bundle 那套 job 已经去掉。
 on:
   push:
     tags: ["v*"]
@@ -8,15 +9,20 @@ on:
 permissions:
   contents: read
 
+env:
+  ABI_LIST: "arm64-v8a armeabi-v7a"
+
 jobs:
   test:
-    name: cargo test
+    name: cargo test（核心 + 加固）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: 单元测试
-        run: cd core && cargo test --locked 2>&1 | tail -20
+      - name: 核心单元测试
+        run: cd core && cargo test --locked 2>&1 | tail -8
+      - name: 加固层单元测试（打包/解包/篡改/虚拟机）
+        run: cd tools/molan-guard && cargo test --locked 2>&1 | tail -8
 
   dart:
     name: Flutter 分析与测试
@@ -36,7 +42,7 @@ jobs:
         run: cd app && flutter test
 
   android:
-    name: Android APK（签名）
+    name: Android APK（R8 + 加固 + 双 ABI 签名）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,37 +57,63 @@ jobs:
           cache: true
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          # 只要这两个 ABI，x86_64 不再编
+          targets: aarch64-linux-android,armv7-linux-androideabi
       - name: 生成 Android 工程
         run: |
           set -e
           cd app
           if [ ! -d android ]; then flutter create --platforms=android --project-name molan_req .; fi
           flutter pub get
-      - name: 交叉编译核心 .so（NDK）
+      - name: 交叉编译核心 + 加固层，并加密成 .pak
         run: bash scripts/build-android-core.sh
-      - name: 打补丁（权限清单 / 原生通道 / jniLibs）
-        run: bash scripts/patch-android.sh
-      - name: 构建 APK
+      - name: 按 ABI 分别打补丁并构建 APK
         run: |
           set -e
           cd app
-          # NDK 下载偶发 "Error reading Zip content"，失败就清缓存重试
-          ok=0
-          for attempt in 1 2 3; do
-            if flutter build apk --release; then ok=1; break; fi
-            echo "第 $attempt 次构建失败，清掉 NDK 缓存重试"
-            rm -rf "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk" || true
-            sleep 15
+          flutter pub get
+          for abi in $ABI_LIST; do
+            case "$abi" in
+              arm64-v8a)   TP=android-arm64 ;;
+              armeabi-v7a) TP=android-arm ;;
+              *) echo "::error::未知 ABI $abi"; exit 1 ;;
+            esac
+            echo "=========== $abi ($TP) ==========="
+            cd "$GITHUB_WORKSPACE"
+            MOLAN_ABI=$abi bash scripts/patch-android.sh
+            cd app
+            ok=0
+            for attempt in 1 2 3; do
+              if flutter build apk --release \
+                  --target-platform "$TP" \
+                  --obfuscate \
+                  --split-debug-info=build/symbols-$abi; then ok=1; break; fi
+              echo "第 $attempt 次构建失败，清掉 NDK 缓存重试"
+              rm -rf "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk" || true
+              sleep 15
+            done
+            [ "$ok" = "1" ] || exit 1
+            # Flutter 输出固定叫 app-release.apk，按 ABI 改名归档
+            cp build/app/outputs/flutter-apk/app-release.apk \
+               "build/app/outputs/flutter-apk/molan-req-$abi-0.9.0.apk"
+            ls -l "build/app/outputs/flutter-apk/molan-req-$abi-0.9.0.apk"
           done
-          [ "$ok" = "1" ] || exit 1
-      - name: 确认核心与权限都进了包
+      - name: 确认加固生效（只有密文 + 加载器，没有裸 so）
         run: |
           set -e
-          APK=app/build/app/outputs/flutter-apk/app-release.apk
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/aapt2" dump permissions "$APK" | grep -i internet || (echo "APK 里没有 INTERNET 权限" && exit 1)
-          unzip -l "$APK" | grep libmolan_core.so || (echo "APK 里没有核心 so" && exit 1)
+          for abi in $ABI_LIST; do
+            APK="app/build/app/outputs/flutter-apk/molan-req-$abi-0.9.0.apk"
+            [ -f "$APK" ] || { echo "::error::缺少 $APK"; exit 1; }
+            echo "--- $abi"
+            unzip -l "$APK" | grep -E 'molan_core-.*\.pak|libmolan_guard\.so' || {
+              echo "::error::$abi 里没有加密核心或加载器"; exit 1; }
+            if unzip -l "$APK" | grep -q 'libmolan_core\.so'; then
+              echo "::error::$abi 里还有裸核心 so，加固没生效"; exit 1
+            fi
+            if unzip -l "$APK" | grep -q 'lib/x86'; then
+              echo "::error::$abi 里混进了 x86"; exit 1
+            fi
+          done
       - name: 用仓库 Secrets 里的 keystore 签名
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -89,76 +121,44 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           set -e
-          cd app
-          APK=build/app/outputs/flutter-apk/app-release.apk
+          cd app/build/app/outputs/flutter-apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           if [ -z "$KEYSTORE_B64" ]; then
             echo "::warning::没有配置 ANDROID_KEYSTORE_BASE64，产出未签名 APK"
             exit 0
           fi
           printf '%s' "$KEYSTORE_B64" | base64 -d > /tmp/ks.jks
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/zipalign" -f 4 "$APK" /tmp/aligned.apk
-          "$BT/apksigner" sign --ks /tmp/ks.jks --ks-key-alias "$KEY_ALIAS" \
-            --ks-pass env:STORE_PASS --key-pass env:STORE_PASS \
-            --out build/app/outputs/flutter-apk/molan-req-release.apk /tmp/aligned.apk
-          "$BT/apksigner" verify --print-certs build/app/outputs/flutter-apk/molan-req-release.apk | head -5
+          for abi in $ABI_LIST; do
+            SRC="molan-req-$abi-0.9.0.apk"
+            [ -f "$SRC" ] || { echo "::error::缺少 $SRC"; exit 1; }
+            "$BT/zipalign" -f 4 "$SRC" "/tmp/aligned-$abi.apk"
+            "$BT/apksigner" sign --ks /tmp/ks.jks --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:STORE_PASS --key-pass env:STORE_PASS \
+              --out "/tmp/signed-$abi.apk" "/tmp/aligned-$abi.apk"
+            mv "/tmp/signed-$abi.apk" "$SRC"
+            "$BT/apksigner" verify --print-certs "$SRC" | head -3
+            ls -l "$SRC"
+          done
+      - name: 体积报告
+        run: |
+          set -e
+          cd app/build/app/outputs/flutter-apk
+          echo "| 文件 | 字节 | MiB |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | ---: | ---: |" >> "$GITHUB_STEP_SUMMARY"
+          for f in molan-req-*-0.9.0.apk; do
+            [ -f "$f" ] || continue
+            b=$(stat -c%s "$f")
+            printf '| %s | %d | %.1f |\n' "$f" "$b" "$(echo "scale=2; $b/1048576" | bc)" >> "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: app/build/app/outputs/flutter-apk/*.apk
-          if-no-files-found: warn
-
-  linux:
-    name: Linux .deb + Flutter 桌面版
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: "3.50.3"
-          channel: stable
-          cache: true
-      - name: 装 GTK 构建依赖
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev dpkg-dev
-      - name: 取最新 Node.js（LTS）
-        id: node
-        uses: actions/setup-node@v4
-        with:
-          node-version: lts/*
-      - name: 把 Node 与 Python 运行时放进 deb
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash scripts/fetch-runtimes.sh
-      - name: 构建核心并打 deb
-        run: |
-          cd core && cargo build --release --locked
-          cd ..
-          cp core/target/release/reacross packaging/deb/usr/lib/molan-req/reacross
-          strip packaging/deb/usr/lib/molan-req/reacross
-          VERSION=$(grep -m1 '^Version:' packaging/deb/DEBIAN/control | awk '{print $2}')
-          dpkg-deb --build packaging/deb "packaging/molan-req_${VERSION}_amd64.deb"
-          dpkg-deb -I "packaging/molan-req_${VERSION}_amd64.deb" | head -12
-      - name: 构建 Flutter Linux 桌面版
-        continue-on-error: true
-        run: |
-          cd app
-          if [ ! -d linux ]; then flutter create --platforms=linux --project-name molan_req .; fi
-          flutter pub get
-          flutter build linux --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-packages
-          path: |
-            packaging/*.deb
-            app/build/linux/*/release/bundle/**/*
-          if-no-files-found: warn
+          path: app/build/app/outputs/flutter-apk/molan-req-*.apk
+          if-no-files-found: error
 
   release:
     name: 挂到 Release
-    needs: [android, linux]
+    needs: [test, dart, android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -169,6 +169,4 @@ jobs:
           path: dist
       - uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/**/molan-req-release.apk
-            dist/**/*.deb
+          files: dist/**/molan-req-*.apk

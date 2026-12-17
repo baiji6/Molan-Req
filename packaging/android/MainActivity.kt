@@ -6,16 +6,19 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 /**
- * 只做三件原生的事：
+ * 只做这几件原生的事：
  *  1. 把应用私有目录告诉 Dart（核心的证书、规则、备注都放这里）；
- *  2. 首次启动时一次性申请运行时权限；
- *  3. 提供跳系统设置的入口。
+ *  2. 首次启动时一次性申请运行时权限（通知 / 存储）；
+ *  3. 「管理所有文件」这类特殊权限没法直接弹框，只能跳系统页面，
+ *     所以单独提供状态查询与跳转；
+ *  4. 提供跳系统设置的入口。
  * 抓包核心本体是 libmolan_core.so，Dart 用 FFI 直接拉起，不经过这里。
  */
 class MainActivity : FlutterActivity() {
@@ -55,6 +58,28 @@ class MainActivity : FlutterActivity() {
                             requestAll(result)
                         }
                     }
+                    "requestAllFiles" -> {
+                        // Android 11+ 的「所有文件访问权限」只能由系统页面授予
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            try {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        Uri.parse("package:$packageName")
+                                    )
+                                )
+                            } catch (e: Exception) {
+                                // 有些 ROM 没有这个页面，退回应用详情
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:$packageName")
+                                    )
+                                )
+                            }
+                        }
+                        result.success(permissionState())
+                    }
                     "openAppSettings" -> {
                         startActivity(
                             Intent(
@@ -93,6 +118,9 @@ class MainActivity : FlutterActivity() {
         }
         // 网络类权限是安装期授予的，用来确认清单是否真的写进去了
         out[Manifest.permission.INTERNET] = true
+        // 「管理所有文件」是特殊权限，用 Environment 查，不能走 checkSelfPermission
+        out["special.ALL_FILES"] =
+            Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
         return out
     }
 
