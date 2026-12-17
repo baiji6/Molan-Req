@@ -49,18 +49,10 @@ fn looks_textual(s: &str) -> bool {
     ctrl * 100 / s.len().max(1) < 2
 }
 
+/// 编码统一走 `tools::b64_encode`：同一项目里三份实现（标准表 / URL-safe 表）
+/// 一旦分叉，同一条 body 在不同接口上的编码结果就不一致了。
 pub fn base64(input: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
+    crate::tools::b64_encode(input)
 }
 
 #[derive(Debug, Clone, Serialize, Default, serde::Deserialize)]
@@ -120,17 +112,21 @@ impl Store {
         }
     }
 
-    /// 返回 id > since 的记录（最多 limit 条）与最新 id。
-    pub fn list(&self, since: u64, limit: usize) -> (Vec<Record>, u64) {
+    /// 返回 id > since 的记录（最多 limit 条）、下一页游标、当前最新 id。
+    ///
+    /// `next` 必须是**本批最后一条**的 id，而不是全局最新 id：一次没取完时，
+    /// 用最新 id 当游标会把中间那几千条直接跳过，永久看不到。
+    pub fn list(&self, since: u64, limit: usize) -> (Vec<Record>, u64, u64) {
         let g = self.inner.lock().unwrap();
         let latest = g.back().map(|r| r.id).unwrap_or(0);
         let out: Vec<Record> = g
             .iter()
             .filter(|r| r.id > since)
-            .take(limit)
+            .take(limit.max(1))
             .cloned()
             .collect();
-        (out, latest)
+        let next = out.last().map(|r| r.id).unwrap_or(since);
+        (out, next, latest)
     }
 
     pub fn snapshot(&self) -> Vec<Record> {
@@ -203,11 +199,22 @@ mod tests {
                 ..Default::default()
             });
         }
-        let (all, latest) = s.list(0, 10);
+        // 游标递进：一次只取 1 条也不能跳过中间记录
+        let (first, n1, _) = s.list(0, 1);
+        assert_eq!(first.len(), 1);
+        assert_eq!(n1, first[0].id);
+        let (second, n2, _) = s.list(n1, 1);
+        assert_eq!(second[0].id, n1 + 1);
+        let (empty, n3, _) = s.list(n2, 1);
+        assert!(empty.is_empty());
+        assert_eq!(n3, n2, "没新数据时游标不能自己往前跳");
+
+        let (all, next, latest) = s.list(0, 10);
         assert_eq!(all.len(), 2, "容量 2 只保留最新两条");
         assert_eq!(latest, 3);
+        assert_eq!(next, 3, "游标本批最后一条");
         assert_eq!(all.last().unwrap().id, 3);
-        let (after2, _) = s.list(2, 10);
+        let (after2, _, _) = s.list(2, 10);
         assert_eq!(after2.len(), 1);
         assert_eq!(after2[0].id, 3);
     }

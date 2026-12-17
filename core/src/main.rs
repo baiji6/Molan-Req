@@ -23,7 +23,7 @@ fn arg(name: &str, default: &str) -> String {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut cfg = Config::new(
-        &arg("--proxy", "127.0.0.1:9090"),
+        &arg("--proxy", "0.0.0.0:9090"),
         &arg("--api", "127.0.0.1:9091"),
         PathBuf::from(arg("--data-dir", "./data")),
     );

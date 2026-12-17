@@ -8,6 +8,7 @@ pub mod bp;
 pub mod ca;
 pub mod har;
 pub mod http1;
+pub mod listen;
 pub mod net;
 pub mod update;
 pub mod proxy;
@@ -54,6 +55,8 @@ pub async fn run(cfg: Config) -> Result<()> {
     } = cfg;
 
     std::fs::create_dir_all(&data_dir)?;
+    // 代理和控制接口的真实监听地址记下来，`/api/health` 与界面都从这里取
+    crate::listen::set_addrs(proxy_addr.clone(), api_addr.clone());
     let ca = Arc::new(Ca::load_or_create(&data_dir)?);
     println!("[core] 根 CA 就绪: {}", data_dir.join("root-ca.pem").display());
 
@@ -67,7 +70,18 @@ pub async fn run(cfg: Config) -> Result<()> {
             Err(e) => eprintln!("[rules] 加载失败: {e:#}"),
         }
     }
-    let store = Arc::new(Store::new(5000));
+    let store = Arc::new(Store::new(20_000));
+
+    // 绑 0.0.0.0 时把局域网 IP 打出来：手机上要填的是这个，不是 127.0.0.1
+    let lan = crate::listen::lan_ipv4();
+    if proxy_addr.starts_with("0.0.0.0") || proxy_addr.starts_with("[::]") {
+        let port = proxy_addr.rsplit(':').next().unwrap_or("9090");
+        match lan.first() {
+            Some(ip) => println!("[core] 手机接入地址: {ip}:{port}（同一局域网内）"),
+            None => println!("[core] 没探到局域网 IP，手机接入请先看系统网络设置"),
+        }
+    }
+
     let settings = Arc::new(Settings {
         proxy_addr,
         api_addr: api_addr.clone(),

@@ -91,7 +91,7 @@ pub async fn read_body<R: AsyncRead + Unpin>(r: &mut BufReader<R>, head: &Head) 
     Ok(Vec::new())
 }
 
-async fn read_chunked<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> Result<Vec<u8>> {
+pub async fn read_chunked<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let mut size_line = String::new();
@@ -156,4 +156,96 @@ pub async fn read_until_eof<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> Resul
         }
     }
     Ok(out)
+}
+
+/// 读响应体：chunked 逐块解、有 Content-Length 按长度读、两者都没有才读到连接关闭。
+///
+/// 以前 net.rs / replay.rs 各自判断「有没有 transfer-encoding」再决定怎么读，
+/// 于是 chunked 响应会去读「直到对端关闭」，遇到 keep-alive 的上游就一直挂着。
+pub async fn read_response_body<R: AsyncRead + Unpin>(
+    r: &mut BufReader<R>,
+    head: &Head,
+) -> Result<Vec<u8>> {
+    let chunked = head
+        .get("transfer-encoding")
+        .map(|v| v.to_ascii_lowercase().contains("chunked"))
+        .unwrap_or(false);
+    if chunked {
+        return read_chunked(r).await;
+    }
+    if head.get("content-length").is_some() {
+        return read_body(r, head).await;
+    }
+    read_until_eof(r).await
+}
+
+/// 把「已经读进 BufReader 缓冲区、还没被消费」的字节接回流的最前面。
+///
+/// CONNECT 隧道就栽在这上面：客户端常把 `CONNECT host:443` 和 TLS 的 ClientHello
+/// 打进同一个 TCP 包，ClientHello 于是留在 BufReader 的缓冲区里；直接
+/// `into_inner()` 只拿到裸 TcpStream，缓冲里的字节被丢掉，握手永远等不到数据。
+pub struct Prepend<T> {
+    prefix: Vec<u8>,
+    pos: usize,
+    inner: T,
+}
+
+impl<T> Prepend<T> {
+    pub fn new(prefix: Vec<u8>, inner: T) -> Self {
+        Self { prefix, pos: 0, inner }
+    }
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for Prepend<T> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.pos < self.prefix.len() {
+            let remain = &self.prefix[self.pos..];
+            let n = remain.len().min(buf.remaining());
+            buf.put_slice(&remain[..n]);
+            self.pos += n;
+            return std::task::Poll::Ready(Ok(()));
+        }
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for Prepend<T> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn prepend_replays_buffered_bytes_first() {
+        let (a, b) = tokio::io::duplex(64);
+        drop(a);
+        let mut p = Prepend::new(b"HELLO".to_vec(), b);
+        let mut out = Vec::new();
+        p.read_to_end(&mut out).await.unwrap();
+        assert_eq!(out, b"HELLO");
+    }
 }

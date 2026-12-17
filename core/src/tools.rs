@@ -63,14 +63,23 @@ fn hex_encode(data: &[u8]) -> String {
 }
 
 fn hex_decode(s: &str) -> Result<Vec<u8>> {
-    let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    // 逐字节处理：按 char 边界切 `&s[i..i + 2]` 时，字符串里混入中文等非 ASCII
+    // 字符会切在字符中间直接 panic，把整个 API 连接打挂。
+    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if clean.len() % 2 != 0 {
-        bail!("hex 长度必须是偶数");
+        bail!("hex 长度必须是偶数（去掉空白后是 {} 个字符）", clean.len());
     }
-    (0..clean.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).map_err(|e| anyhow!("hex 解析失败: {e}")))
-        .collect()
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    for pair in clean.chunks(2) {
+        let hi = (pair[0] as char)
+            .to_digit(16)
+            .ok_or_else(|| anyhow!("不是合法的 hex 字符: {:02X}", pair[0]))?;
+        let lo = (pair[1] as char)
+            .to_digit(16)
+            .ok_or_else(|| anyhow!("不是合法的 hex 字符: {:02X}", pair[1]))?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Ok(out)
 }
 
 fn url_encode(s: &str) -> String {
@@ -264,9 +273,14 @@ pub fn run(req: &Value) -> Result<Value> {
         }
         "aes" => aes_run(req),
         "uuid" => {
-            let n = req.get("count").and_then(|v| v.as_u64()).unwrap_or(1).min(50) as usize;
+            // count=0 时会得到空数组，再取 list[0] 就 panic；夹到 1..=50
+            let n = req
+                .get("count")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1)
+                .clamp(1, 50) as usize;
             let list: Vec<String> = (0..n).map(|_| uuid::Uuid::new_v4().to_string()).collect();
-            Ok(json!({ "ok": true, "uuid": list[0], "list": list }))
+            Ok(json!({ "ok": true, "uuid": list.first().cloned().unwrap_or_default(), "list": list }))
         }
         "timestamp" => timestamp(req),
         "jwt" => jwt(req),
@@ -277,6 +291,26 @@ pub fn run(req: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hex_non_ascii_is_error_not_panic() {
+        // 复现：`&clean[i..i+2]` 切在中文字符中间会 panic
+        let r = run(&json!({"op":"hex","mode":"decode","text":"你好"}));
+        assert!(r.is_err(), "非 hex 输入应当返回错误");
+        assert!(r.unwrap_err().to_string().contains("hex"));
+        let ok = run(&json!({"op":"hex","mode":"decode","text":"e4 bd a0"})).unwrap();
+        assert_eq!(ok["text"], "你");
+    }
+
+    #[test]
+    fn uuid_count_zero_does_not_panic() {
+        let v = run(&json!({"op":"uuid","count":0})).unwrap();
+        let list = v["list"].as_array().unwrap();
+        assert_eq!(list.len(), 1, "count=0 夹到 1，避免 list[0] 越界");
+        assert_eq!(v["uuid"], list[0]);
+        let big = run(&json!({"op":"uuid","count":999})).unwrap();
+        assert_eq!(big["list"].as_array().unwrap().len(), 50);
+    }
 
     #[test]
     fn base64_roundtrip() {

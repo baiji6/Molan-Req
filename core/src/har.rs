@@ -10,7 +10,7 @@ pub fn export(store: &Store) -> Value {
     json!({
         "log": {
             "version": "1.2",
-            "creator": { "name": "rea-cross", "version": env!("CARGO_PKG_VERSION") },
+            "creator": { "name": "Molan-Req", "version": env!("CARGO_PKG_VERSION") },
             "pages": [],
             "entries": entries
         }

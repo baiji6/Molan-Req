@@ -66,24 +66,44 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
             .map(|(_, v)| v.to_string())
     };
 
+    // CORS 预检：浏览器直连控制接口时先发 OPTIONS，回 404 会把它挡在门外
+    if method == "OPTIONS" {
+        let mut sock = reader.into_inner();
+        sock.write_all(
+            b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n\
+              Access-Control-Allow-Methods: GET,POST,OPTIONS\r\n\
+              Access-Control-Allow-Headers: Content-Type,Authorization\r\n\
+              Access-Control-Max-Age: 600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await?;
+        sock.flush().await?;
+        return Ok(());
+    }
+
     let (status, ctype, body) = match (method.as_str(), path.as_str()) {
-        ("GET", "/api/health") => (
-            200,
-            "application/json",
-            format!(
-                "{{\"status\":\"ok\",\"program\":\"rea-cross\",\"version\":\"{}\",\"records\":{},\"storage\":\"memory\"}}",
-                env!("CARGO_PKG_VERSION"),
-                store.len()
-            ),
-        ),
+        ("GET", "/api/health") => {
+            let kind = storage::load_config(&data_dir).kind;
+            let body = serde_json::json!({
+                "status": "ok",
+                "program": "molan-req",
+                "version": env!("CARGO_PKG_VERSION"),
+                "records": store.len(),
+                "storage": kind,
+                "proxy": crate::listen::proxy_addr(),
+                "api": crate::listen::api_addr(),
+                "lan": crate::listen::lan_ipv4(),
+            });
+            (200, "application/json", body.to_string())
+        }
         ("GET", "/api/records") => {
             let since: u64 = param("since").and_then(|v| v.parse().ok()).unwrap_or(0);
             let limit: usize = param("limit").and_then(|v| v.parse().ok()).unwrap_or(500);
-            let (records, latest) = store.list(since, limit);
+            let (records, next, latest) = store.list(since, limit);
             (
                 200,
                 "application/json",
-                serde_json::json!({ "latest": latest, "records": records }).to_string(),
+                serde_json::json!({ "latest": latest, "next": next, "records": records })
+                    .to_string(),
             )
         }
         ("GET", "/api/har") => (200, "application/json", har::export(&store).to_string()),
@@ -107,7 +127,7 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
         }
         ("POST", "/api/replay") => {
             let id: u64 = param("id").and_then(|v| v.parse().ok()).unwrap_or(0);
-            let (recs, _) = store.list(0, 5000);
+            let (recs, _, _) = store.list(0, 5000);
             match recs.into_iter().find(|r| r.id == id) {
                 Some(rec) => match replay::replay(&rec, 262_144).await {
                     Ok(mut new_rec) => {
@@ -143,13 +163,46 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
             )
         }
         ("POST", "/api/pending/resume") => {
-            let id: u64 = param("id").and_then(|v| v.parse().ok()).unwrap_or(0);
-            let act = param("action").unwrap_or_else(|| "resume".to_string());
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            let v: serde_json::Value =
+                serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            let id: u64 = v
+                .get("id")
+                .and_then(|x| x.as_u64())
+                .or_else(|| param("id").and_then(|x| x.parse().ok()))
+                .unwrap_or(0);
+            let act = v
+                .get("action")
+                .and_then(|x| x.as_str())
+                .map(|x| x.to_string())
+                .or_else(|| param("action"))
+                .unwrap_or_else(|| "resume".to_string());
             let decision = if act == "abort" {
-                let status: u16 = param("status").and_then(|v| v.parse().ok()).unwrap_or(403);
+                let status = v
+                    .get("status")
+                    .and_then(|x| x.as_u64())
+                    .map(|n| n as u16)
+                    .or_else(|| param("status").and_then(|x| x.parse().ok()))
+                    .unwrap_or(403);
                 crate::bp::Decision::Abort { status }
             } else {
-                crate::bp::Decision::Resume { headers: vec![], body: vec![] }
+                // headers/body 只有真的传了才覆盖，没传就保持原样
+                let headers = v.get("headers").and_then(|x| x.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|h| {
+                            let a = h.as_array()?;
+                            Some((
+                                a.first()?.as_str()?.to_string(),
+                                a.get(1)?.as_str()?.to_string(),
+                            ))
+                        })
+                        .collect::<Vec<(String, String)>>()
+                });
+                let body = v
+                    .get("body")
+                    .and_then(|x| x.as_str())
+                    .map(|x| x.as_bytes().to_vec());
+                crate::bp::Decision::Resume { headers, body }
             };
             let ok = crate::bp::resolve(id, decision);
             (
@@ -160,7 +213,7 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
         }
         ("GET", "/api/update") => {
             let repo = param("repo").unwrap_or_else(|| update::DEFAULT_REPO.to_string());
-            let current = param("current").unwrap_or_else(|| "0.7.0".to_string());
+            let current = param("current").unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
             let api_base = param("api_base").unwrap_or_else(|| "https://api.github.com".to_string());
             match update::check(&repo, &current, &api_base).await {
                 Ok(v) => (200, "application/json", v.to_string()),
@@ -187,11 +240,11 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
         }
         ("POST", "/api/storage/save") => {
             let cfg = storage::load_config(&data_dir);
-            let (records, _) = store.list(0, 5000);
+            let (records, _, _) = store.list(0, 5000);
             let rules_text = std::fs::read_to_string(data_dir.join("rules.json")).unwrap_or_default();
             let payload = serde_json::json!({
                 "app": "molan-req",
-                "version": "0.7.0",
+                "version": env!("CARGO_PKG_VERSION"),
                 "savedAt": crate::record::now_iso(),
                 "kind": cfg.kind,
                 "rules": serde_json::from_str::<serde_json::Value>(&rules_text).unwrap_or(serde_json::Value::Null),
@@ -262,25 +315,30 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
         }
         ("POST", "/api/ca/import") => {
             let text = String::from_utf8_lossy(&req_body).to_string();
-            if !text.contains("BEGIN CERTIFICATE") || !text.contains("PRIVATE KEY") {
-                (400, "application/json", serde_json::json!({ "ok": false, "error": "需要同时包含证书与私钥的 PEM（BEGIN CERTIFICATE + PRIVATE KEY）" }).to_string())
-            } else {
-                let dir = data_dir.as_ref();
-                let _ = std::fs::write(dir.join("root-ca.pem"), &text);
-                (
-                    200,
+            match ca.import(&text) {
+                Ok(fp) => {
+                    crate::listen::note_ca_imported();
+                    (
+                        200,
+                        "application/json",
+                        serde_json::json!({
+                            "ok": true,
+                            "cert": ca.dir().join("root-ca.pem").display().to_string(),
+                            "key": ca.dir().join("root-ca.key").display().to_string(),
+                            "fingerprint": fp,
+                            "note": "证书与私钥已分开落盘，立即生效，无需重启；P12 请先用 openssl 转成 PEM"
+                        })
+                        .to_string(),
+                    )
+                }
+                Err(e) => (
+                    400,
                     "application/json",
-                    serde_json::json!({
-                        "ok": true,
-                        "saved": dir.join("root-ca.pem").display().to_string(),
-                        "fingerprint": crate::ca::sha256_fingerprint(&text),
-                        "note": "已写入，重启核心后生效；P12 请先用 openssl 转成 PEM"
-                    })
-                    .to_string(),
-                )
+                    serde_json::json!({ "ok": false, "error": format!("{e:#}") }).to_string(),
+                ),
             }
         }
-        ("GET", "/api/ca.pem") => (200, "application/x-pem-file", ca.ca_cert_pem.clone()),
+        ("GET", "/api/ca.pem") => (200, "application/x-pem-file", ca.cert_pem()),
         ("POST", "/api/send") => {
             let text = String::from_utf8_lossy(&req_body).to_string();
             let v: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
@@ -482,7 +540,8 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
     };
 
     let head = format!(
-        "HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET,POST,OPTIONS\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET,POST,OPTIONS\r\nConnection: close\r\n\r\n",
+        reason_phrase(status),
         body.as_bytes().len()
     );
     let mut sock = reader.into_inner();
@@ -490,4 +549,31 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
     sock.write_all(body.as_bytes()).await?;
     sock.flush().await?;
     Ok(())
+}
+
+/// 状态行里的原因短语。以前一律写 `OK`，404/502 也显示成 200 OK，抓包看着很乱。
+fn reason_phrase(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Status",
+    }
 }

@@ -106,11 +106,7 @@ pub async fn replay(rec: &Record, body_keep: usize) -> Result<Record> {
         tls.flush().await?;
         let mut r = BufReader::new(tls);
         let h = http1::read_head(&mut r).await?.ok_or_else(|| anyhow!("上游没有返回"))?;
-        let b = if h.get("transfer-encoding").is_some() {
-            http1::read_until_eof(&mut r).await?
-        } else {
-            http1::read_body(&mut r, &h).await?
-        };
+        let b = http1::read_response_body(&mut r, &h).await?;
         (h, b)
     } else {
         let mut plain = sock;
@@ -121,11 +117,7 @@ pub async fn replay(rec: &Record, body_keep: usize) -> Result<Record> {
         plain.flush().await?;
         let mut r = BufReader::new(plain);
         let h = http1::read_head(&mut r).await?.ok_or_else(|| anyhow!("上游没有返回"))?;
-        let b = if h.get("transfer-encoding").is_some() {
-            http1::read_until_eof(&mut r).await?
-        } else {
-            http1::read_body(&mut r, &h).await?
-        };
+        let b = http1::read_response_body(&mut r, &h).await?;
         (h, b)
     };
 

@@ -38,16 +38,102 @@ pub fn config_path(data_dir: &Path) -> PathBuf {
     data_dir.join("storage.json")
 }
 
-pub fn load_config(data_dir: &Path) -> Config {
-    std::fs::read_to_string(config_path(data_dir))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+/// 落盘的密码前缀，标明这一串是密文。
+const SECRET_PREFIX: &str = "enc:v1:";
+
+fn secret_key(data_dir: &Path) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let path = data_dir.join(".secret-key");
+    let raw = if path.exists() {
+        std::fs::read(&path).context("读 .secret-key 失败")?
+    } else {
+        let mut k = [0u8; 32];
+        {
+            use std::io::Read;
+            std::fs::File::open("/dev/urandom")
+                .and_then(|mut f| f.read_exact(&mut k))
+                .context("读 /dev/urandom 失败")?;
+        }
+        std::fs::write(&path, k).context("写 .secret-key 失败")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        k.to_vec()
+    };
+    // 磁盘上存 32 字节随机数，实际使用的 AES key 由它派生
+    Ok(Sha256::digest(&raw).into())
 }
 
+/// 明文 → `enc:v1:<base64(iv || 密文)>`。IV 每次随机。
+fn encrypt_secret(key: &[u8; 32], plain: &str) -> Result<String> {
+    use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+    if plain.is_empty() {
+        return Ok(String::new());
+    }
+    let mut iv = [0u8; 16];
+    {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut iv))
+            .context("读 /dev/urandom 失败")?;
+    }
+    let enc = cbc::Encryptor::<aes::Aes256>::new_from_slices(key, &iv)
+        .map_err(|_| anyhow!("AES key 长度不对"))?
+        .encrypt_padded_vec_mut::<Pkcs7>(plain.as_bytes());
+    let mut out = Vec::with_capacity(16 + enc.len());
+    out.extend_from_slice(&iv);
+    out.extend_from_slice(&enc);
+    Ok(format!("{SECRET_PREFIX}{}", crate::tools::b64_encode(&out)))
+}
+
+fn decrypt_secret(key: &[u8; 32], stored: &str) -> String {
+    use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    let Some(b64) = stored.strip_prefix(SECRET_PREFIX) else {
+        return stored.to_string(); // 旧版本的明文配置，读出来照样能用
+    };
+    let Ok(raw) = crate::tools::b64_decode(b64) else {
+        return String::new();
+    };
+    if raw.len() < 17 {
+        return String::new();
+    }
+    let (iv, ct) = raw.split_at(16);
+    match cbc::Decryptor::<aes::Aes256>::new_from_slices(key, iv)
+        .map_err(|_| anyhow!("AES key 长度不对"))
+        .and_then(|d| d.decrypt_padded_vec_mut::<Pkcs7>(ct).map_err(|_| anyhow!("解密失败")))
+    {
+        Ok(plain) => String::from_utf8_lossy(&plain).to_string(),
+        Err(_) => String::new(),
+    }
+}
+
+pub fn load_config(data_dir: &Path) -> Config {
+    let mut cfg: Config = std::fs::read_to_string(config_path(data_dir))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    if let Ok(key) = secret_key(data_dir) {
+        cfg.password = decrypt_secret(&key, &cfg.password);
+    }
+    cfg
+}
+
+/// 写配置：密码用 `.secret-key` 派生出的 AES-256 加密，文件权限 600。
 pub fn save_config(data_dir: &Path, cfg: &Config) -> Result<()> {
-    let text = serde_json::to_string_pretty(cfg)?;
-    std::fs::write(config_path(data_dir), text).context("写 storage.json 失败")?;
+    std::fs::create_dir_all(data_dir)?;
+    let key = secret_key(data_dir)?;
+    let mut on_disk = cfg.clone();
+    on_disk.password = encrypt_secret(&key, &cfg.password)?;
+    let text = serde_json::to_string_pretty(&on_disk)?;
+    let path = config_path(data_dir);
+    std::fs::write(&path, text).context("写 storage.json 失败")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
     Ok(())
 }
 
@@ -279,5 +365,30 @@ mod tests {
     fn ftp_code_parsing() {
         assert_eq!(code("220 ready"), 220);
         assert_eq!(code("150-a\n150 b"), 150);
+    }
+
+    #[test]
+    fn password_is_encrypted_on_disk() {
+        let dir = std::env::temp_dir().join(format!("molan-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config {
+            kind: "webdav".into(),
+            url: "https://dav.test/".into(),
+            username: "me".into(),
+            password: "p@ssw0rd!".into(),
+            path: "b.json".into(),
+        };
+        save_config(&dir, &cfg).unwrap();
+        let raw = std::fs::read_to_string(config_path(&dir)).unwrap();
+        assert!(!raw.contains("p@ssw0rd!"), "密码不能明文落盘: {raw}");
+        assert!(raw.contains(SECRET_PREFIX));
+        // 读回来还是明文，界面要能显示/编辑
+        assert_eq!(load_config(&dir).password, "p@ssw0rd!");
+        // 每次加密都用新 IV
+        save_config(&dir, &cfg).unwrap();
+        let raw2 = std::fs::read_to_string(config_path(&dir)).unwrap();
+        assert_ne!(raw, raw2, "IV 必须随机，不能出现相同的密文");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

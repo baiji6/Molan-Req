@@ -100,7 +100,11 @@ impl Proxy {
         if head.line.to_ascii_uppercase().starts_with("CONNECT ") {
             let authority = head.line.split_whitespace().nth(1).unwrap_or("").to_string();
             let (host, port) = split_authority(&authority, 443);
-            let mut sock = reader.into_inner();
+            // 关键：客户端常把 CONNECT 和 ClientHello 打进同一个 TCP 包，
+            // ClientHello 已经躺在 BufReader 的缓冲区里，直接 into_inner() 会丢掉它，
+            // 后面的 TLS 握手就永远等不到数据。用 Prepend 把缓冲接回流的最前面。
+            let buffered = reader.buffer().to_vec();
+            let mut sock = http1::Prepend::new(buffered, reader.into_inner());
             sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 .await?;
             sock.flush().await?;
@@ -188,7 +192,7 @@ impl Proxy {
             || host_l == "molan.cert"
             || host_l == "molanreq.local";
         if is_cert_host && (path == "/cert/ca.pem" || path == "/cert/ca.crt") {
-            let pem = self.ca.ca_cert_pem.clone();
+            let pem = self.ca.cert_pem();
             let bytes = pem.as_bytes();
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/x-pem-file\r\nContent-Disposition: attachment; filename=\"molan-req-ca.pem\"\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
@@ -219,8 +223,8 @@ impl Proxy {
             return Ok(());
         }
         if is_cert_host && (path.starts_with("/cert") || path == "/") {
-            let pem = &self.ca.ca_cert_pem;
-            let fp = crate::ca::sha256_fingerprint(pem);
+            let pem = self.ca.cert_pem();
+            let fp = crate::ca::sha256_fingerprint(&pem);
             let body = format!(
                 "<!doctype html><html lang=zh-CN><meta charset=utf-8><title>墨澜根证书</title>\
 <style>body{{font:15px/1.7 -apple-system,Segoe UI,sans-serif;background:#0f1b2b;color:#e8f0f8;max-width:720px;margin:0 auto;padding:32px 20px}}\
@@ -262,30 +266,6 @@ pre{{background:#16263a;padding:12px;border-radius:8px;overflow:auto;font-size:1
                 error: None,
             });
             return Ok(());
-        }
-
-        // —— WebSocket：握手照抄过去，之后全双工透传 ——
-        let is_ws = head
-            .get("upgrade")
-            .map(|v| v.to_ascii_lowercase().contains("websocket"))
-            .unwrap_or(false);
-        if is_ws {
-            return self
-                .websocket(
-                    client,
-                    head,
-                    method,
-                    url,
-                    scheme,
-                    host,
-                    port,
-                    id,
-                    started,
-                    started_at,
-                    http_version,
-                    peer,
-                )
-                .await;
         }
 
         // —— 重写 / Mock / 拦截规则（命中就不连上游）——
@@ -336,12 +316,17 @@ pre{{background:#16263a;padding:12px;border-radius:8px;overflow:auto;font-size:1
                         return Ok(());
                     }
                     crate::bp::Decision::Resume { headers, body } => {
-                        // 控制接口只给 action 时两个都是空的，表示「原样放行」
-                        if !headers.is_empty() {
-                            head.headers = headers;
+                        // None = 这一项不动；Some = 用界面里编辑过的值覆盖
+                        if let Some(h) = headers {
+                            head.headers = h;
                         }
-                        if !body.is_empty() {
-                            req_body = body;
+                        if let Some(b) = body {
+                            if b.is_empty() {
+                                head.remove("content-length");
+                            } else {
+                                head.set("Content-Length", &b.len().to_string());
+                            }
+                            req_body = b;
                         }
                     }
                 }
@@ -376,6 +361,30 @@ pre{{background:#16263a;padding:12px;border-radius:8px;overflow:auto;font-size:1
             });
             return Ok(());
             }
+        }
+
+        // —— WebSocket：握手照抄过去，之后全双工透传 ——
+        let is_ws = head
+            .get("upgrade")
+            .map(|v| v.to_ascii_lowercase().contains("websocket"))
+            .unwrap_or(false);
+        if is_ws {
+            return self
+                .websocket(
+                    client,
+                    head,
+                    method,
+                    url,
+                    scheme,
+                    host,
+                    port,
+                    id,
+                    started,
+                    started_at,
+                    http_version,
+                    peer,
+                )
+                .await;
         }
 
         head.remove("proxy-connection");
