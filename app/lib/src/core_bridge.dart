@@ -78,6 +78,21 @@ class CoreBridge {
     return _waitHealthy();
   }
 
+  /// 解出来的 `.so` 可疑（被截断、被系统清理、签名校验失败）时，
+  /// 删掉磁盘上的副本让 [_unpackCore] 重新解一次。
+  static Future<bool> rebuild() async {
+    if (!Platform.isAndroid) return _waitHealthy();
+    try {
+      final dirs = await NativeHost.paths();
+      final dir = Directory('${dirs['files'] ?? '.'}/core/lib');
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (_) {
+      // 删不掉就照原路再试一次，别把失败原因盖掉
+    }
+    _started = false;
+    return ensureStarted();
+  }
+
   /// 把 assets 里的密文解到私有目录，返回 `.so` 路径；失败返回 null 并把原因写进 [_guardStatus]。
   static Future<String?> _unpackCore(String dataDir) async {
     final outDir = Directory('$dataDir/lib');
@@ -95,11 +110,21 @@ class CoreBridge {
     _guardStatus = 'guard 0.${(version() >> 16) & 0xFFFF}'
         '${envFlags == 0 ? ' · 环境干净' : ' · 可疑位 $envFlags'}';
 
-    // 已经解过一次且大小对得上就跳过（冷启动省一次 5MB 写盘）
     final pak = await rootBundle.load(_pakName);
     final tmpPak = File('${outDir.path}/core.pak');
+    // 已经解过一次就跳过（冷启动省一次 20 MB 写盘）。
+    //
+    // 这里以前是 `needUnpack || await tmpPak.length() != ...`：短路的 `||` 只在
+    // **核心已存在**时才会去求右边，而 core.pak 在解包成功后会被删掉，于是
+    // `File.length()` 对着不存在的文件抛 PathNotFoundException —— 表现就是
+    // 「第一次装好能起，之后每次启动核心都加载失败、界面一直离线」。
+    // 现在先 exists() 再取长度，不存在属于正常状态。
     final needUnpack = !await File(soPath).exists();
-    if (needUnpack || await tmpPak.length() != pak.lengthInBytes) {
+    var stalePak = false;
+    if (!needUnpack && await tmpPak.exists()) {
+      stalePak = await tmpPak.length() != pak.lengthInBytes;
+    }
+    if (needUnpack || stalePak) {
       await tmpPak.writeAsBytes(pak.buffer.asUint8List(), flush: true);
       final pPak = _str(tmpPak.path);
       final pOut = _str(soPath);
@@ -107,7 +132,8 @@ class CoreBridge {
       _free(pPak);
       _free(pOut);
       if (rc != 0) {
-        _guardStatus = '$_guardStatus · 解包失败码 $rc';
+        _guardStatus = '$_guardStatus · 解包失败码 $rc'
+            '（-1 密文头不合法 / -2 解不开：种子不一致 / -3 摘要对不上）';
         return null;
       }
       // 解出来的密文副本没必要留

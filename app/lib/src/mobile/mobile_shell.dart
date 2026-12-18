@@ -373,6 +373,19 @@ class _MobileShellState extends State<MobileShell> {
                   style: const TextStyle(fontSize: 11),
                 ),
               ),
+              // 核心 .so 被系统清理或写坏时，重试也是同一个坏文件；
+              // 「重建核心」会把解出来的副本删掉重新解一次。
+              if (!_online)
+                TextButton.icon(
+                  onPressed: () async {
+                    await CoreBridge.rebuild();
+                    await _refreshHealth();
+                    if (mounted) setState(() {});
+                  },
+                  icon: const Icon(Icons.auto_fix_high, size: 16),
+                  label: const Text('重建核心（重新解包）',
+                      style: TextStyle(fontSize: 11)),
+                ),
               const Text(
                 '手机上没有系统级代理开关，需要在 Wi-Fi 设置里手动填代理地址；'
                 'VPN 方式的应用内接管还没做（复刻中）。',

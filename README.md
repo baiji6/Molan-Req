@@ -1,7 +1,7 @@
 # Molan-Req（墨澜）
 
 用 **Flutter + Rust** 复刻 [Reqable](https://github.com/reqable/reqable-app) 的抓包调试工作台。
-当前版本 **0.9.3**，界面按平台分两套：电脑版五段式工作台，手机版底部四页签。
+当前版本 **0.9.4**，界面按平台分两套：电脑版五段式工作台，手机版底部四页签。
 0.9.0 起核心 so **不再明文进包**，改由自研加固层加密加载（见 `docs/hardening.md`）。
 
 - **Rust 核心** `core/`：MITM 代理。自签根 CA、按 SNI 现场签叶证书、HTTP/1.1 与 HTTPS 拦截、重写/Mock/拦截规则、断点暂停与改包、WebSocket 透传、结构化记录、HAR 1.2 导出、本地控制接口。
@@ -114,7 +114,7 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 仓库：https://github.com/baiji6/Molan-Req 。`.github/workflows/build.yml` 现在**只出安卓包**：
 `cargo test`（核心 + 加固）→ `flutter analyze` + `flutter test` → 交叉编译双 ABI 核心并加密 → 按 ABI 分别 `flutter build apk`（R8 + `--obfuscate` + `--split-debug-info`）→ 签名 → 打 `v*` tag 时发 Release。
 
-产物：`molan-req-arm64-v8a-0.9.3.apk`、`molan-req-armeabi-v7a-0.9.3.apk`。
+产物：`molan-req-arm64-v8a-0.9.4.apk`、`molan-req-armeabi-v7a-0.9.4.apk`。
 
 签名密钥不在仓库里，放在 Actions Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。
 
@@ -165,6 +165,27 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 - 单测从 41 涨到 **49 条全绿**（新增 `sync_content_length`、`parse_rsa_bits` 边界用例）。
 
 > 加固强度仍需说明：这是**能真实跑起来的实现**，不等于商用量产加固。字符串加密、控制流混淆、DEX 虚拟化在界面上标「复刻中」。
+
+## 0.9.4 变更
+
+### 修：核心起不来的真凶
+
+`core_bridge.dart` 的解包逻辑把「要不要重新解」写成了
+`needUnpack || await tmpPak.length() != pak.lengthInBytes`。短路求值让右边只在
+**核心 `.so` 已存在**时才被计算，而 `core.pak` 在解包成功后就被删了 ——
+于是 `File.length()` 对着不存在的文件抛 `PathNotFoundException`：
+
+```
+PathNotFoundException: Cannot retrieve length of file,
+path = '/data/user/0/<包名>/files/core/lib/core.pak'
+```
+
+结果就是「装好第一次能起，之后每次启动核心都加载失败、界面一直离线」，
+所有 `Connection refused … 127.0.0.1:9091` 都是这个引起的。现在先 `exists()`
+再取长度。
+
+另外加了「重建核心（重新解包）」：`.so` 被系统清理或写坏时，删掉副本重解一次，
+不用清应用数据。解包失败码现在也带人话（-1 密文头不合法 / -2 种子不一致 / -3 摘要对不上）。
 
 ## 0.9.3 变更
 
