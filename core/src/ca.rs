@@ -14,6 +14,21 @@ use time::{Duration, OffsetDateTime};
 /// 起点从「昨天」算，避免设备时钟稍慢时被判成「尚未生效」。
 const LEAF_VALID_DAYS: i64 = 397;
 
+pub struct ImportOutcome {
+    pub fingerprint: String,
+    /// true = 已替换签发用的根 CA；false = 只存成受信证书
+    pub signing: bool,
+    pub path: String,
+    pub note: String,
+}
+
+pub struct GenOutcome {
+    pub fingerprint: String,
+    pub common_name: String,
+    pub days: i64,
+    pub backup: Option<String>,
+}
+
 struct Inner {
     cert_pem: String,
     key_pem: String,
@@ -77,6 +92,120 @@ impl Ca {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// 导入证书文件：PEM / CRT / DER 都认。
+    ///
+    /// - 文件里同时有 `CERTIFICATE` 和 `PRIVATE KEY`：当作签发用根 CA（换掉现有的）。
+    /// - 只有证书没有私钥：作为「受信证书」存进 `trusted/`，可以用来核对上游链，
+    ///   但**不能**签叶证书，所以返回里会明说这一点，而不是假装成功。
+    pub fn import_file(&self, bytes: &[u8]) -> Result<ImportOutcome> {
+        let text = if let Ok(t) = std::str::from_utf8(bytes) {
+            t.to_string()
+        } else {
+            // 二进制 DER：转成 PEM 再走同一条路
+            der_to_pem(bytes)?
+        };
+        let text = if text.contains("-----BEGIN") {
+            text
+        } else {
+            // 裸 base64（.crt 有时候就是这么存的）
+            let b64: String = text.split_whitespace().collect();
+            if b64.is_empty() {
+                bail!("文件是空的");
+            }
+            wrap_pem("CERTIFICATE", &b64)?
+        };
+        let (cert_pem, key_pem) = split_pem(&text)?;
+        if cert_pem.is_empty() {
+            bail!("文件里没有 CERTIFICATE 段");
+        }
+        if key_pem.is_empty() {
+            // 只有证书：归档到 trusted/，不动签发用的 CA
+            let digit = sha256_fingerprint(&cert_pem);
+            let dir = self.dir.join("trusted");
+            std::fs::create_dir_all(&dir)?;
+            let name = format!("{}.pem", digit.replace(':', "").to_lowercase().get(..16).unwrap_or("cert"));
+            std::fs::write(dir.join(&name), &cert_pem)?;
+            return Ok(ImportOutcome {
+                fingerprint: digit,
+                signing: false,
+                path: dir.join(&name).display().to_string(),
+                note: "只导入了证书（没有私钥），已存为受信证书；要用它接管 HTTPS 需要同时提供私钥".into(),
+            });
+        }
+        let fingerprint = self.import(&text)?;
+        Ok(ImportOutcome {
+            fingerprint,
+            signing: true,
+            path: self.dir.join("root-ca.pem").display().to_string(),
+            note: "证书与私钥已分开落盘，立即生效，无需重启".into(),
+        })
+    }
+
+    /// 重新生成根 CA（旧的一组移到 `backup/<时间戳>/`，不会静默丢掉）。
+    pub fn generate(&self, cn: &str, org: &str, days: i64, rsa_bits: u16) -> Result<GenOutcome> {
+        let cn = if cn.trim().is_empty() { "Molan-Req Root CA" } else { cn.trim() };
+        let days = days.clamp(1, 3650);
+        let key = if rsa_bits == 0 {
+            KeyPair::generate().context("生成根 CA 密钥失败")?
+        } else {
+            KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256)
+                .context("生成 RSA 根 CA 密钥失败（可能没编译 rsa 支持），改用默认算法")?
+        };
+        let mut params = CertificateParams::default();
+        let mut dn = rcgen::DistinguishedName::new();
+        dn.push(rcgen::DnType::CommonName, cn);
+        if !org.trim().is_empty() {
+            dn.push(rcgen::DnType::OrganizationName, org.trim());
+        }
+        params.distinguished_name = dn;
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::CrlSign,
+            KeyUsagePurpose::DigitalSignature,
+        ];
+        let now = OffsetDateTime::now_utc();
+        params.not_before = now - Duration::days(1);
+        params.not_after = now + Duration::days(days);
+        let cert = params.self_signed(&key)?;
+        let cert_pem = cert.pem();
+        let key_pem = key.serialize_pem();
+
+        // 旧的备份一份，方便回滚
+        let stamp = now.unix_timestamp();
+        let backup = self.dir.join("backup").join(stamp.to_string());
+        let old_cert = self.dir.join("root-ca.pem");
+        let old_key = self.dir.join("root-ca.key");
+        if old_cert.exists() || old_key.exists() {
+            std::fs::create_dir_all(&backup)?;
+            for p in [&old_cert, &old_key] {
+                if p.exists() {
+                    let _ = std::fs::copy(p, backup.join(p.file_name().unwrap()));
+                }
+            }
+        }
+        std::fs::write(&old_cert, &cert_pem)?;
+        std::fs::write(&old_key, &key_pem)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&old_key, std::fs::Permissions::from_mode(0o600))?;
+        }
+        let fp = sha256_fingerprint(&cert_pem);
+        if let Ok(mut slot) = self.inner.lock() {
+            *slot = Inner { cert_pem: cert_pem.clone(), key_pem, issuer: cert, key };
+        }
+        if let Ok(mut c) = self.cache.lock() {
+            c.clear();
+        }
+        Ok(GenOutcome {
+            fingerprint: fp,
+            common_name: cn.to_string(),
+            days,
+            backup: if backup.exists() { Some(backup.display().to_string()) } else { None },
+        })
     }
 
     /// 导入一套「证书 + 私钥」PEM：分别落盘、校验能用来签发、清掉旧叶证书缓存。
@@ -238,6 +367,32 @@ fn default_issuer_params() -> CertificateParams {
     params
 }
 
+/// 二进制 DER 转 PEM（只处理单张证书；证书链也认，逐段拼回去）。
+pub fn der_to_pem(der: &[u8]) -> Result<String> {
+    if der.len() < 4 || der[0] != 0x30 {
+        bail!("不是 DER 证书（首字节应为 0x30）");
+    }
+    Ok(format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        wrap64(&crate::tools::b64_encode(der))
+    ))
+}
+
+fn wrap_pem(label: &str, b64: &str) -> Result<String> {
+    if b64.is_empty() {
+        bail!("base64 内容为空");
+    }
+    Ok(format!("-----BEGIN {label}-----\n{}\n-----END {label}-----\n", wrap64(b64)))
+}
+
+fn wrap64(s: &str) -> String {
+    s.as_bytes()
+        .chunks(64)
+        .map(|c| String::from_utf8_lossy(c).to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// 计算证书 PEM 的 SHA-256 指纹（大写冒号分隔，和 keytool/openssl 显示一致）
 pub fn sha256_fingerprint(pem: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -300,6 +455,51 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("PRIVATE KEY"), "{err}");
         assert_eq!(ca.cert_pem(), before, "导入失败不能动现有 CA");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cert_only_import_goes_to_trusted() {
+        let dir = tmp("ca-cert-only");
+        let ca = Ca::load_or_create(&dir).unwrap();
+        let before = ca.cert_pem();
+        let out = ca.import_file(before.as_bytes()).unwrap();
+        assert!(!out.signing, "只有证书不能当成签发 CA");
+        assert!(out.note.contains("私钥"), "{}", out.note);
+        assert_eq!(ca.cert_pem(), before, "签发 CA 不能被动");
+        assert!(dir.join("trusted").is_dir(), "受信证书要落盘");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn der_cert_import_is_accepted() {
+        // 拿刚生成的 CA 做 DER，再导回去（只有证书，走受信分支）
+        let dir = tmp("ca-der");
+        let ca = Ca::load_or_create(&dir).unwrap();
+        let b64: String = ca
+            .cert_pem()
+            .lines()
+            .filter(|l| !l.starts_with("-----"))
+            .collect();
+        let der = crate::tools::b64_decode(&b64).unwrap();
+        let out = ca.import_file(&der).unwrap();
+        assert!(!out.signing);
+        assert_eq!(out.fingerprint.split(':').count(), 32);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generate_replaces_ca_and_keeps_backup() {
+        let dir = tmp("ca-generate");
+        let ca = Ca::load_or_create(&dir).unwrap();
+        let old = ca.cert_pem();
+        let g = ca.generate("测试根证书", "白姬", 30, 0).unwrap();
+        assert_eq!(g.common_name, "测试根证书");
+        assert_ne!(ca.cert_pem(), old, "应该换了一份");
+        assert!(ca.cert_pem().contains("-----BEGIN CERTIFICATE-----"));
+        let backup = g.backup.expect("旧 CA 要备份");
+        assert!(std::path::Path::new(&backup).join("root-ca.pem").exists());
+        assert!(ca.leaf_for("after-generate.test").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

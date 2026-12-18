@@ -179,6 +179,7 @@ pub fn import(text: &str) -> anyhow::Result<Vec<Record>> {
                 encoding: "base64".into(),
                 data: resp_text,
                 mime: resp_ct,
+                decoded_from: None,
             }
         } else {
             describe_body(resp_text.as_bytes(), &resp_ct, usize::MAX)

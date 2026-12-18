@@ -15,6 +15,31 @@ pub struct Body {
     pub encoding: String,
     pub data: String,
     pub mime: String,
+    /// 原始响应体的 `Content-Encoding`（gzip / br ...），展示的是解压后的内容。
+    /// 没压缩或解压失败时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoded_from: Option<String>,
+}
+
+/// 记录响应体：先按 `Content-Encoding` 解压（gzip / deflate / br），再描述。
+///
+/// 抓包界面和 HAR 都希望看到能读的内容，而客户端拿到的仍是原始压缩字节，
+/// 所以解压只发生在这里。
+pub fn describe_response(
+    headers: &[(String, String)],
+    bytes: &[u8],
+    mime: &str,
+    keep: usize,
+) -> Body {
+    let enc = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("");
+    let (plain, applied) = crate::codec::decode(enc, bytes);
+    let mut body = describe_body(&plain, mime, keep);
+    body.decoded_from = applied;
+    body
 }
 
 pub fn describe_body(bytes: &[u8], mime: &str, keep: usize) -> Body {
@@ -28,6 +53,7 @@ pub fn describe_body(bytes: &[u8], mime: &str, keep: usize) -> Body {
             encoding: "utf8".into(),
             data: s.to_string(),
             mime: mime.to_string(),
+            decoded_from: None,
         },
         _ => Body {
             size: total,
@@ -35,6 +61,7 @@ pub fn describe_body(bytes: &[u8], mime: &str, keep: usize) -> Body {
             encoding: "base64".into(),
             data: base64(slice),
             mime: mime.to_string(),
+            decoded_from: None,
         },
     }
 }

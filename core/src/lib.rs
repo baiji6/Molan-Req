@@ -6,6 +6,7 @@
 pub mod api;
 pub mod bp;
 pub mod ca;
+pub mod codec;
 pub mod har;
 pub mod http1;
 pub mod listen;

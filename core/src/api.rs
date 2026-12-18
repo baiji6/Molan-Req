@@ -314,23 +314,51 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
             }
         }
         ("POST", "/api/ca/import") => {
-            let text = String::from_utf8_lossy(&req_body).to_string();
-            match ca.import(&text) {
-                Ok(fp) => {
-                    crate::listen::note_ca_imported();
-                    (
-                        200,
-                        "application/json",
-                        serde_json::json!({
-                            "ok": true,
-                            "cert": ca.dir().join("root-ca.pem").display().to_string(),
-                            "key": ca.dir().join("root-ca.key").display().to_string(),
-                            "fingerprint": fp,
-                            "note": "证书与私钥已分开落盘，立即生效，无需重启；P12 请先用 openssl 转成 PEM"
-                        })
-                        .to_string(),
-                    )
+            // 支持三种请求：原始 PEM/DER 字节、{"pem": "..."}、{"path": "/sdcard/x.crt"}
+            let raw = String::from_utf8_lossy(&req_body).to_string();
+            let mut read_err: Option<String> = None;
+            let bytes = if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(p) = v.get("path").and_then(|x| x.as_str()) {
+                    match std::fs::read(p) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            read_err = Some(format!("读不到 {p}: {e}"));
+                            Vec::new()
+                        }
+                    }
+                } else if let Some(t) = v.get("pem").and_then(|x| x.as_str()) {
+                    t.as_bytes().to_vec()
+                } else {
+                    v.get("base64")
+                        .and_then(|x| x.as_str())
+                        .and_then(|t| tools::b64_decode(t).ok())
+                        .unwrap_or_else(|| raw.as_bytes().to_vec())
                 }
+            } else {
+                req_body.clone()
+            };
+            let imported = match read_err {
+                Some(e) => Err(anyhow::anyhow!(e)),
+                None => ca.import_file(&bytes),
+            };
+            match imported.map(|o| {
+                    if o.signing {
+                        crate::listen::note_ca_imported();
+                    }
+                    o
+                }) {
+                Ok(o) => (
+                    200,
+                    "application/json",
+                    serde_json::json!({
+                        "ok": true,
+                        "signing": o.signing,
+                        "path": o.path,
+                        "fingerprint": o.fingerprint,
+                        "note": o.note,
+                    })
+                    .to_string(),
+                ),
                 Err(e) => (
                     400,
                     "application/json",
@@ -338,7 +366,47 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
                 ),
             }
         }
+        ("POST", "/api/ca/generate") => {
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            let cn = v.get("commonName").and_then(|x| x.as_str()).unwrap_or("");
+            let org = v.get("organization").and_then(|x| x.as_str()).unwrap_or("");
+            let days = v.get("days").and_then(|x| x.as_i64()).unwrap_or(3650);
+            let bits = v.get("rsaBits").and_then(|x| x.as_u64()).unwrap_or(0) as u16;
+            match ca.generate(cn, org, days, bits) {
+                Ok(g) => {
+                    crate::listen::note_ca_imported();
+                    (
+                        200,
+                        "application/json",
+                        serde_json::json!({
+                            "ok": true,
+                            "fingerprint": g.fingerprint,
+                            "commonName": g.common_name,
+                            "days": g.days,
+                            "backup": g.backup,
+                            "cert": ca.cert_pem(),
+                            "note": "新根 CA 已生效，旧的那组备份在 backup/ 下；请重新安装到设备信任库",
+                        })
+                        .to_string(),
+                    )
+                }
+                Err(e) => (400, "application/json", serde_json::json!({ "ok": false, "error": format!("{e:#}") }).to_string()),
+            }
+        }
         ("GET", "/api/ca.pem") => (200, "application/x-pem-file", ca.cert_pem()),
+        ("GET", "/api/ca/export") => (200, "application/x-pem-file", format!("{}{}", ca.cert_pem(), ca.key_pem())),
+        ("GET", "/api/ca/info") => (
+            200,
+            "application/json",
+            serde_json::json!({
+                "cert": ca.dir().join("root-ca.pem").display().to_string(),
+                "dir": ca.dir().display().to_string(),
+                "fingerprint": crate::ca::sha256_fingerprint(&ca.cert_pem()),
+                "pem": ca.cert_pem(),
+            })
+            .to_string(),
+        ),
         ("POST", "/api/send") => {
             let text = String::from_utf8_lossy(&req_body).to_string();
             let v: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
@@ -381,6 +449,8 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
                 match crate::net::request(&method, &url, &headers, &body).await {
                     Ok(resp) => {
                         let mime = resp.header("content-type").unwrap_or("").to_string();
+                        let enc = resp.header("content-encoding").unwrap_or("").to_string();
+                        let (plain, applied) = crate::codec::decode(&enc, &resp.body);
                         let ms = started.elapsed().as_secs_f64() * 1000.0;
                         store.push(crate::record::Record {
                             id,
@@ -394,7 +464,12 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
                             request_headers: headers.clone(),
                             response_headers: resp.headers.clone(),
                             request_body: crate::record::describe_body(&body, "", 64 * 1024),
-                            response_body: crate::record::describe_body(&resp.body, &mime, 64 * 1024),
+                            response_body: crate::record::describe_response(
+                                &resp.headers,
+                                &resp.body,
+                                &mime,
+                                64 * 1024,
+                            ),
                             started_at,
                             duration_ms: ms,
                             tls: scheme == "https",
@@ -410,7 +485,10 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
                                 "status": resp.status,
                                 "headers": resp.headers,
                                 "mime": mime,
-                                "body": resp.text(),
+                                // body 已经是解压后的；原始字节仍在 bodyBase64 里（压缩态）
+                                "body": String::from_utf8_lossy(&plain).to_string(),
+                                "bodyBytes": plain.len(),
+                                "contentEncoding": applied,
                                 "bodyBase64": crate::net::base64(&resp.body),
                                 "durationMs": ms,
                             })

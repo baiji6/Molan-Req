@@ -14,7 +14,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::ca::Ca;
 use crate::http1::{self, Head};
-use crate::record::{describe_body, now_iso, Record, Store};
+use crate::record::{describe_body, describe_response, now_iso, Record, Store};
 use crate::rules::{self, Effect};
 
 pub struct Settings {
@@ -450,7 +450,12 @@ pre{{background:#16263a;padding:12px;border-radius:8px;overflow:auto;font-size:1
                     request_headers: head.headers.clone(),
                     response_headers: resp_head.headers.clone(),
                     request_body: describe_body(&req_body, &req_ct, self.settings.body_keep),
-                    response_body: describe_body(&resp_body, &resp_ct, self.settings.body_keep),
+                    response_body: describe_response(
+                        &resp_head.headers,
+                        &resp_body,
+                        &resp_ct,
+                        self.settings.body_keep,
+                    ),
                     started_at,
                     duration_ms: started.elapsed().as_secs_f64() * 1000.0,
                     tls: scheme == "https",
