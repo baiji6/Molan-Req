@@ -1,7 +1,7 @@
 # Molan-Req（墨澜）
 
 用 **Flutter + Rust** 复刻 [Reqable](https://github.com/reqable/reqable-app) 的抓包调试工作台。
-当前版本 **0.9.0**，界面按平台分两套：电脑版五段式工作台，手机版底部四页签。
+当前版本 **0.9.1**，界面按平台分两套：电脑版五段式工作台，手机版底部四页签。
 0.9.0 起核心 so **不再明文进包**，改由自研加固层加密加载（见 `docs/hardening.md`）。
 
 - **Rust 核心** `core/`：MITM 代理。自签根 CA、按 SNI 现场签叶证书、HTTP/1.1 与 HTTPS 拦截、重写/Mock/拦截规则、断点暂停与改包、WebSocket 透传、结构化记录、HAR 1.2 导出、本地控制接口。
@@ -114,7 +114,7 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 仓库：https://github.com/baiji6/Molan-Req 。`.github/workflows/build.yml` 现在**只出安卓包**：
 `cargo test`（核心 + 加固）→ `flutter analyze` + `flutter test` → 交叉编译双 ABI 核心并加密 → 按 ABI 分别 `flutter build apk`（R8 + `--obfuscate` + `--split-debug-info`）→ 签名 → 打 `v*` tag 时发 Release。
 
-产物：`molan-req-arm64-v8a-0.9.0.apk`、`molan-req-armeabi-v7a-0.9.0.apk`。
+产物：`molan-req-arm64-v8a-0.9.1.apk`、`molan-req-armeabi-v7a-0.9.1.apk`。
 
 签名密钥不在仓库里，放在 Actions Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。
 

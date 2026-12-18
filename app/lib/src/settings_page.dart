@@ -5,7 +5,7 @@ import 'theme.dart';
 
 /// 设置页：保存位置（本地/WebDAV/FTP）、检测更新、内置运行时、导入证书。
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, this.api, this.currentVersion = '0.9.0'});
+  const SettingsPage({super.key, this.api, this.currentVersion = '0.9.1'});
 
   final CoreApi? api;
   final String currentVersion;

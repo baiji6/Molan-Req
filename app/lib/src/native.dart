@@ -71,6 +71,10 @@ class NativeHost {
         return '读取存储（导出 HAR）';
       case 'android.permission.WRITE_EXTERNAL_STORAGE':
         return '写入存储（导出 HAR）';
+      case 'android.permission.ACCESS_NETWORK_STATE':
+        return '网络状态（判断是否有网）';
+      case 'android.permission.REQUEST_INSTALL_PACKAGES':
+        return '安装应用（检查更新后装新包）';
       case 'android.permission.INTERNET':
         return '网络（抓包核心监听与转发）';
       case 'special.ALL_FILES':

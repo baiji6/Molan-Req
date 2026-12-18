@@ -22,6 +22,8 @@
         tools:ignore="ScopedStorage" />
     <!-- 抓包常驻通知（Android 14 起前台服务要声明类型） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 检查更新后直接装新包（不声明的话点安装会静默失败） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:label="墨澜 Molan-Req"

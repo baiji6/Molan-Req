@@ -16,7 +16,7 @@ import 'mobile_workbench.dart';
 /// 手机版外壳：底部四个页签（抓包 / 工具 / 集合 / 我的）+ 顶部状态条。
 /// 电脑版那套五段式（活动栏 + 标签栏 + 状态栏）在手机上放不下，这里整套换成移动布局。
 class MobileShell extends StatefulWidget {
-  const MobileShell({super.key, this.version = '0.9.0'});
+  const MobileShell({super.key, this.version = '0.9.1'});
 
   final String version;
 
@@ -57,6 +57,16 @@ class _MobileShellState extends State<MobileShell> {
     final denied = perms.entries.where((e) => !e.value).map((e) => e.key).toList();
     setState(() => _bootMessage = denied.isEmpty ? '权限已就绪，正在启动核心…' : '有权限没给，核心先照常启动…');
 
+    // 「所有文件访问」是特殊权限，没法用弹框要到，只能问一句再跳系统页。
+    // 只问一次，别每次启动都烦人。
+    if (perms['special.ALL_FILES'] == false && !_askedAllFiles) {
+      _askedAllFiles = true;
+      final go = await _askAllFiles();
+      if (go == true && mounted) {
+        await NativeHost.requestAllFiles();
+      }
+    }
+
     final ok = await CoreBridge.ensureStarted();
     if (!mounted) return;
     setState(() {
@@ -64,6 +74,35 @@ class _MobileShellState extends State<MobileShell> {
       _online = ok;
       _bootMessage = ok ? CoreBridge.status : '核心没起来：${CoreBridge.status}';
     });
+  }
+
+  bool _askedAllFiles = false;
+
+  /// 首次启动时问一次「要不要给所有文件访问」，给了理由再跳系统页。
+  Future<bool?> _askAllFiles() async {
+    if (!mounted) return null;
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MolanTheme.inkSoft,
+        title: const Text('还需要「所有文件访问」', style: TextStyle(fontSize: 15)),
+        content: const Text(
+          '导出 HAR、备份配置、从手机里挑证书文件都要读写任意目录。\n'
+          '下一屏是系统设置，找到「所有文件访问」打开就行；不给也能用，只是导出会挑不了路径。',
+          style: TextStyle(fontSize: 12, color: MolanTheme.textDim),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('以后再说', style: TextStyle(color: MolanTheme.textDim)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('去开启', style: TextStyle(color: MolanTheme.mint)),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _refreshHealth() async {

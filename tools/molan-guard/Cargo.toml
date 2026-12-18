@@ -1,6 +1,6 @@
 [package]
 name = "molan-guard"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2021"
 description = "墨澜自研加固：SO 加密打包、运行时解密加载、完整性校验、反调试、自定义字节码虚拟机"
 

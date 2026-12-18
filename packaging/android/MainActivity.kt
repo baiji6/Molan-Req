@@ -118,6 +118,10 @@ class MainActivity : FlutterActivity() {
         }
         // 网络类权限是安装期授予的，用来确认清单是否真的写进去了
         out[Manifest.permission.INTERNET] = true
+        out[Manifest.permission.ACCESS_NETWORK_STATE] = true
+        // 「装新包」也是安装期权限，但用户可以在系统里单独关掉，得实际查一下
+        out[Manifest.permission.REQUEST_INSTALL_PACKAGES] =
+            Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()
         // 「管理所有文件」是特殊权限，用 Environment 查，不能走 checkSelfPermission
         out["special.ALL_FILES"] =
             Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()

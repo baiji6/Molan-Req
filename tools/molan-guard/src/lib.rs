@@ -331,7 +331,7 @@ pub extern "C" fn molan_check_env() -> i32 {
 /// 加固层版本号，界面上显示用。
 #[no_mangle]
 pub extern "C" fn molan_guard_version() -> u32 {
-    0x0009_0000 // 0.9.0
+    0x0009_0100 // 0.9.1
 }
 
 /// 用虚拟机执行一段字节码，结果写进 `out`。返回写入字节数，负数是错误码。
