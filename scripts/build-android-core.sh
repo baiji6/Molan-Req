@@ -26,6 +26,11 @@ STRIP="$TOOLCHAIN/llvm-strip"
 export PATH="$HOME/.cargo/bin:$PATH"
 rustup target add aarch64-linux-android armv7-linux-androideabi
 
+# 先把依赖抓到本地，再修上游 crate 的 32 位 Android 编译错误（rustpython-vm io.rs 的
+# u32/u16 比较），否则 armeabi-v7a 一定编不过。详见 scripts/patch-deps.sh。
+cargo fetch --manifest-path "$ROOT/core/Cargo.toml" >/dev/null 2>&1 || true
+bash "$ROOT/scripts/patch-deps.sh"
+
 build_one() {
   local abi="$1" target="$2" clang="$3"
   local linker="$TOOLCHAIN/$clang"
