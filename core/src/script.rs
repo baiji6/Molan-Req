@@ -6,9 +6,11 @@
 //! （W^X + SELinux），系统镜像里也没有可用的 `libpython`。所以「内置」只有一条路：
 //! 把解释器**编进核心自己**，脚本在核心进程内跑，直接交换 JSON。
 //!
-//! 两个引擎都是纯 Rust：JS 用 `boa_engine`（约 +1.5 MB），
-//! Python 用 `rustpython`（约 +12 MB）。都编进 APK 也就十几 MB，
-//! 比 Chaquopy + nodejs-mobile 那套（~80 MB、还要 JNI 和 AAR）干净得多。
+//! 两个引擎都是纯 Rust：JS 用 `boa_engine`，Python 用 `rustpython`。
+//! Python 的标准库分两半：native 模块（`_io` 之类）在 `rustpython-stdlib`，
+//! `json` / `re` / `base64` 这些是 .py 写的，在 `rustpython-pylib` 里，
+//! 必须 `add_frozen(FROZEN_STDLIB)` 冻进二进制，否则 `import json` 直接报
+//! `No module named 'json'`（0.9.7 CI 就是这么挂的）。
 //!
 //! ## 脚本约定
 //!
@@ -120,7 +122,10 @@ fn run_py(code: &str, input: &str) -> Result<String, String> {
     use rustpython_vm as rp;
 
     let interp = rp::Interpreter::with_init(Default::default(), |vm| {
+        // native 模块（_io / _collections / _json 底层那些）
         vm.add_native_modules(rustpython_stdlib::get_module_inits());
+        // 冻结的 Python 标准库（json / re / base64 这些 .py 写的）
+        vm.add_frozen(rustpython_pylib::FROZEN_STDLIB);
     });
     interp.enter(|vm| {
         let scope = vm.new_scope_with_builtins();
@@ -233,5 +238,18 @@ def handle(ctx):
     fn py_syntax_error_is_reported() {
         let e = run("py", "def handle(:", "{}").unwrap_err();
         assert!(e.contains("Python 语法错误"), "{e}");
+    }
+
+    #[cfg(feature = "py")]
+    #[test]
+    fn py_stdlib_re_is_available() {
+        // 冻结标准库真的挂上了：re / base64 都能 import
+        let code = r#"
+import re, base64
+def handle(ctx):
+    return {"ok": bool(re.match("a+", "aaa")), "b": base64.b64encode(b"hi").decode()}
+"#;
+        let out = run("py", code, "{}").unwrap();
+        assert!(out.contains("aGk="), "{out}");
     }
 }

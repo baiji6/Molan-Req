@@ -45,9 +45,11 @@ boa_engine = { version = "0.20", optional = true }
 rustpython-vm = { version = "0.4", optional = true }
 # 只要纯 Rust 的 stdlib：ssl / bz2 / zlib 那几个特性都会去链系统库，Android 上编不过
 rustpython-stdlib = { version = "0.4", optional = true }
+# Python 那半截标准库（json / re / base64）是 .py 写的，必须冻结进二进制
+rustpython-pylib = { version = "0.4", optional = true, features = ["freeze-stdlib"] }
 
 [features]
 # 默认只带 JS：Python 一侧编译更重，单列成 py 特性，编不过时能单独关掉
 default = ["js", "py"]
 js = ["dep:boa_engine"]
-py = ["dep:rustpython-vm", "dep:rustpython-stdlib"]
+py = ["dep:rustpython-vm", "dep:rustpython-stdlib", "dep:rustpython-pylib", "rustpython-vm/freeze-stdlib"]
