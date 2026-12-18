@@ -48,12 +48,7 @@ fn secret_key(data_dir: &Path) -> Result<[u8; 32]> {
         std::fs::read(&path).context("读 .secret-key 失败")?
     } else {
         let mut k = [0u8; 32];
-        {
-            use std::io::Read;
-            std::fs::File::open("/dev/urandom")
-                .and_then(|mut f| f.read_exact(&mut k))
-                .context("读 /dev/urandom 失败")?;
-        }
+        random_bytes(&mut k).context("生成 .secret-key 随机数失败")?;
         std::fs::write(&path, k).context("写 .secret-key 失败")?;
         #[cfg(unix)]
         {
@@ -66,6 +61,13 @@ fn secret_key(data_dir: &Path) -> Result<[u8; 32]> {
     Ok(Sha256::digest(&raw).into())
 }
 
+/// 取密码学随机数：`getrandom` 在各平台都走系统实现
+/// （Linux `getrandom(2)`、Android 同、Windows `BCryptGenRandom`），
+/// 不再硬编码 `/dev/urandom` —— 那个路径在 Windows 上根本不存在。
+fn random_bytes(buf: &mut [u8]) -> Result<()> {
+    getrandom::getrandom(buf).map_err(|e| anyhow!("getrandom 失败: {e}"))
+}
+
 /// 明文 → `enc:v1:<base64(iv || 密文)>`。IV 每次随机。
 fn encrypt_secret(key: &[u8; 32], plain: &str) -> Result<String> {
     use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
@@ -73,12 +75,7 @@ fn encrypt_secret(key: &[u8; 32], plain: &str) -> Result<String> {
         return Ok(String::new());
     }
     let mut iv = [0u8; 16];
-    {
-        use std::io::Read;
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut iv))
-            .context("读 /dev/urandom 失败")?;
-    }
+    random_bytes(&mut iv).context("生成 IV 失败")?;
     let enc = cbc::Encryptor::<aes::Aes256>::new_from_slices(key, &iv)
         .map_err(|_| anyhow!("AES key 长度不对"))?
         .encrypt_padded_vec_mut::<Pkcs7>(plain.as_bytes());

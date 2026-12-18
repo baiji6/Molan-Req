@@ -1,11 +1,19 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'native.dart';
 import 'theme.dart';
 
-/// 设置页：保存位置（本地/WebDAV/FTP）、检测更新、内置运行时、导入证书。
+/// 设置页：保存位置（本地/WebDAV/FTP + 文件备份）、检测更新、内置运行时、证书。
+///
+/// 手机上几个「必须要系统参与」的动作用 `NativeHost` 走原生通道：
+/// 导入证书 / 恢复备份要调系统文件选择器，导出证书 / 备份要调「另存为」，
+/// 装根证书要交给系统证书安装器 —— 都不能自己写死路径。
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, this.api, this.currentVersion = '0.9.1'});
+  const SettingsPage({super.key, this.api, this.currentVersion = '0.9.2'});
 
   final CoreApi? api;
   final String currentVersion;
@@ -27,6 +35,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Map<String, dynamic> _runtimes = const {};
   Map<String, dynamic> _update = const {};
   bool _busy = false;
+  bool _loaded = false;
 
   @override
   void initState() {
@@ -34,7 +43,16 @@ class _SettingsPageState extends State<SettingsPage> {
     _load();
   }
 
+  @override
+  void dispose() {
+    for (final c in [_url, _user, _pass, _path, _ca]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    setState(() => _busy = true);
     try {
       final cfg = (await _api.storageConfig())['config'] as Map<String, dynamic>? ?? const {};
       final rt = await _api.runtimes();
@@ -45,9 +63,19 @@ class _SettingsPageState extends State<SettingsPage> {
         _user.text = (cfg['username'] ?? '').toString();
         _path.text = (cfg['path'] ?? 'molan-req/backup.json').toString();
         _runtimes = rt;
+        _loaded = true;
+        _status = '';
       });
     } catch (e) {
-      if (mounted) setState(() => _status = '连不上核心：$e');
+      // 以前这里只写一句「连不上核心」，卡里还是「读取中…」永远转圈
+      if (mounted) {
+        setState(() {
+          _loaded = true;
+          _status = '连不上核心：$e';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -83,6 +111,51 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  /// 备份到手机里任意位置：核心出 JSON，系统选择器负责落地。
+  Future<void> _backupToFile() async {
+    setState(() => _busy = true);
+    try {
+      final text = await _api.backupJson();
+      final stamp = DateTime.now()
+          .toIso8601String()
+          .replaceAll(RegExp(r'[:.]'), '-')
+          .substring(0, 19);
+      final saved = await NativeHost.saveDocument(
+        name: 'molan-req-backup-$stamp.json',
+        mime: 'application/json',
+        bytes: Uint8List.fromList(utf8.encode(text)),
+      );
+      setState(() => _status = saved == null
+          ? '已取消'
+          : '已备份 ${(text.length / 1024).toStringAsFixed(1)} KB → $saved');
+    } catch (e) {
+      setState(() => _status = '备份失败：$e');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
+  /// 从手机里挑一个备份 JSON 恢复。
+  Future<void> _restoreFromFile() async {
+    setState(() => _busy = true);
+    try {
+      final picked = await NativeHost.openDocument(
+        mimeTypes: const ['application/json', 'text/plain', 'application/octet-stream'],
+      );
+      if (picked == null) {
+        setState(() => _status = '已取消');
+        return;
+      }
+      final res = await _api.restoreBackup(utf8.decode(picked.bytes, allowMalformed: true));
+      setState(() => _status =
+          '已从 ${picked.name} 恢复：${res['imported']} 条记录，${(res['files'] as List?)?.length ?? 0} 个配置文件');
+    } catch (e) {
+      setState(() => _status = '恢复失败：$e');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
   Future<void> _checkUpdate() async {
     setState(() => _busy = true);
     try {
@@ -95,7 +168,44 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  Future<void> _importCa() async {
+  /// 从系统文件选择器导入（PEM / CRT / DER 都吃）。
+  Future<void> _importCaFromFile() async {
+    setState(() => _busy = true);
+    try {
+      final picked = await NativeHost.openDocument(
+        mimeTypes: const [
+          'application/x-pem-file',
+          'application/x-x509-ca-cert',
+          'application/pkix-cert',
+          'application/octet-stream',
+          'text/plain',
+        ],
+      );
+      if (picked == null) {
+        setState(() => _status = '已取消');
+        return;
+      }
+      final res = await _api.importCaBytes(picked.bytes);
+      if (!mounted) return;
+      setState(() => _status = res['ok'] == true
+          ? '已导入 ${picked.name}（${picked.bytes.length} B）\n'
+              '指纹 ${res['fingerprint']}\n'
+              '${res['signing'] == true ? '可以签发叶证书' : '只有证书没有私钥，只能当受信证书用'}\n'
+              '${res['note'] ?? ''}'
+          : '导入失败：${res['error']}');
+    } catch (e) {
+      setState(() => _status = '导入失败：$e');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
+  /// 粘贴框里的 PEM。
+  Future<void> _importCaText() async {
+    if (_ca.text.trim().isEmpty) {
+      setState(() => _status = '粘贴框是空的');
+      return;
+    }
     setState(() => _busy = true);
     try {
       final res = await _api.importCa(_ca.text);
@@ -104,6 +214,107 @@ class _SettingsPageState extends State<SettingsPage> {
           : '导入失败：${res['error']}');
     } catch (e) {
       setState(() => _status = '导入失败：$e');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
+  /// 一键重新生成根 CA。
+  Future<void> _generateCa() async {
+    final cn = TextEditingController(text: 'Molan-Req Root CA');
+    final org = TextEditingController(text: 'Molan');
+    var days = 3650;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MolanTheme.inkSoft,
+        title: const Text('生成根证书', style: TextStyle(fontSize: 15)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: cn,
+              style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
+              decoration: const InputDecoration(labelText: 'Common Name'),
+            ),
+            TextField(
+              controller: org,
+              style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
+              decoration: const InputDecoration(labelText: '组织（可空）'),
+            ),
+            const SizedBox(height: 8),
+            StatefulBuilder(
+              builder: (ctx2, setLocal) => Row(
+                children: [
+                  const Text('有效期', style: TextStyle(fontSize: 12, color: MolanTheme.textDim)),
+                  const SizedBox(width: 10),
+                  DropdownButton<int>(
+                    value: days,
+                    dropdownColor: MolanTheme.inkSoft,
+                    items: const [
+                      DropdownMenuItem(value: 365, child: Text('1 年', style: TextStyle(fontSize: 12))),
+                      DropdownMenuItem(value: 1095, child: Text('3 年', style: TextStyle(fontSize: 12))),
+                      DropdownMenuItem(value: 3650, child: Text('10 年', style: TextStyle(fontSize: 12))),
+                    ],
+                    onChanged: (v) => setLocal(() => days = v ?? 3650),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('生成')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => _busy = true);
+    try {
+      final res = await _api.generateCa(
+        commonName: cn.text.trim(),
+        organization: org.text.trim(),
+        days: days,
+      );
+      setState(() => _status = res['ok'] == true
+          ? '新根证书已生效\nCN ${res['commonName']} · ${res['days']} 天\n'
+              '指纹 ${res['fingerprint']}\n旧的那组备份在 ${res['backup']}'
+          : '生成失败：${res['error']}');
+    } catch (e) {
+      setState(() => _status = '生成失败：$e');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
+  /// 导出「证书 + 私钥」PEM 到手机里。
+  Future<void> _exportCa() async {
+    setState(() => _busy = true);
+    try {
+      final pem = await _api.caExportText();
+      final saved = await NativeHost.saveDocument(
+        name: 'molan-req-ca.pem',
+        mime: 'application/x-pem-file',
+        bytes: Uint8List.fromList(utf8.encode(pem)),
+      );
+      setState(() => _status = saved == null ? '已取消' : '已导出 $saved');
+    } catch (e) {
+      setState(() => _status = '导出失败：$e');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
+  /// 交给系统证书安装器。
+  Future<void> _installCa() async {
+    setState(() => _busy = true);
+    try {
+      final pem = await _api.caPemText();
+      final r = await NativeHost.installCa(pem);
+      setState(() => _status = r.ok ? r.message : '安装失败：${r.message}');
+    } catch (e) {
+      setState(() => _status = '安装失败：$e');
     } finally {
       setState(() => _busy = false);
     }
@@ -118,10 +329,13 @@ class _SettingsPageState extends State<SettingsPage> {
           Row(children: [
             DropdownButton<String>(
               value: _kind,
+              dropdownColor: MolanTheme.inkSoft,
               items: const [
-                DropdownMenuItem(value: 'local', child: Text('本地')),
-                DropdownMenuItem(value: 'webdav', child: Text('WebDAV（坚果云 / Nextcloud / 群晖）')),
-                DropdownMenuItem(value: 'ftp', child: Text('FTP')),
+                DropdownMenuItem(value: 'local', child: Text('本地', style: TextStyle(fontSize: 13))),
+                DropdownMenuItem(
+                    value: 'webdav',
+                    child: Text('WebDAV（坚果云 / Nextcloud / 群晖）', style: TextStyle(fontSize: 13))),
+                DropdownMenuItem(value: 'ftp', child: Text('FTP', style: TextStyle(fontSize: 13))),
               ],
               onChanged: (v) => setState(() => _kind = v ?? 'local'),
             ),
@@ -140,10 +354,28 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 10),
           _field('远端文件名', _path),
           const SizedBox(height: 12),
-          Wrap(spacing: 10, children: [
+          Wrap(spacing: 10, runSpacing: 8, children: [
             FilledButton(onPressed: _busy ? null : _saveCfg, child: const Text('保存配置')),
-            OutlinedButton(onPressed: _busy ? null : () => _snapshot(true), child: const Text('立即备份')),
-            OutlinedButton(onPressed: _busy ? null : () => _snapshot(false), child: const Text('从云端恢复')),
+            OutlinedButton(onPressed: _busy ? null : () => _snapshot(true), child: const Text('备份到远端')),
+            OutlinedButton(onPressed: _busy ? null : () => _snapshot(false), child: const Text('从远端恢复')),
+          ]),
+          const Divider(height: 22),
+          const Text(
+            '存到手机里（走系统文件管理器，自己选目录）',
+            style: TextStyle(fontSize: 11, color: MolanTheme.textDim),
+          ),
+          const SizedBox(height: 8),
+          Wrap(spacing: 10, runSpacing: 8, children: [
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _backupToFile,
+              icon: const Icon(Icons.save_alt, size: 16),
+              label: const Text('保存备份到文件'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _restoreFromFile,
+              icon: const Icon(Icons.settings_backup_restore, size: 16),
+              label: const Text('从文件恢复'),
+            ),
           ]),
         ]),
         _card('检测更新', [
@@ -167,8 +399,16 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ]),
         _card('内置运行时', [
-          if (_runtimes.isEmpty)
+          if (!_loaded)
             const Text('读取中…', style: TextStyle(color: MolanTheme.textDim, fontSize: 12))
+          else if (_runtimes.isEmpty)
+            Row(children: [
+              const Expanded(
+                child: Text('核心没连上，读不到运行时（Python / Node.js 内置包在 1.0 里随包装）',
+                    style: TextStyle(color: MolanTheme.textDim, fontSize: 12)),
+              ),
+              TextButton(onPressed: _busy ? null : _load, child: const Text('重试')),
+            ])
           else
             ..._runtimes.entries.map((e) => Padding(
                   padding: const EdgeInsets.only(bottom: 6),
@@ -179,23 +419,56 @@ class _SettingsPageState extends State<SettingsPage> {
                 )),
         ]),
         _card('根证书', [
-          const Text('把手机代理指到本机 9090 端口，浏览器打开 https://reqable.com/cert 即可下载证书。',
-              style: TextStyle(color: MolanTheme.textDim, fontSize: 12)),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _ca,
-            maxLines: 5,
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-            decoration: const InputDecoration(hintText: '粘贴自己的 PEM（BEGIN CERTIFICATE + PRIVATE KEY）'),
+          const Text(
+            '导入：PEM / .crt / DER 都行，直接调系统文件管理器挑；'
+            '只有证书没有私钥时只会存成受信证书，不会拿它签叶证书。',
+            style: TextStyle(color: MolanTheme.textDim, fontSize: 12),
           ),
           const SizedBox(height: 10),
-          OutlinedButton(onPressed: _busy ? null : _importCa, child: const Text('导入证书')),
+          Wrap(spacing: 10, runSpacing: 8, children: [
+            FilledButton.icon(
+              onPressed: _busy ? null : _importCaFromFile,
+              icon: const Icon(Icons.file_open_outlined, size: 16),
+              label: const Text('从文件导入'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _generateCa,
+              icon: const Icon(Icons.autorenew, size: 16),
+              label: const Text('生成根证书'),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          Wrap(spacing: 10, runSpacing: 8, children: [
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _exportCa,
+              icon: const Icon(Icons.ios_share, size: 16),
+              label: const Text('导出到文件'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _installCa,
+              icon: const Icon(Icons.verified_user_outlined, size: 16),
+              label: const Text('装进系统信任库'),
+            ),
+          ]),
+          const SizedBox(height: 12),
+          const Text('或者直接粘贴：',
+              style: TextStyle(color: MolanTheme.textDim, fontSize: 11)),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _ca,
+            maxLines: 4,
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+            decoration: const InputDecoration(
+                hintText: 'PEM（BEGIN CERTIFICATE + PRIVATE KEY）'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton(onPressed: _busy ? null : _importCaText, child: const Text('导入粘贴内容')),
         ]),
         if (_status.isNotEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 12),
             child: SelectableText(_status,
-                style: const TextStyle(color: MolanTheme.mint, fontSize: 12)),
+                style: const TextStyle(color: MolanTheme.mint, fontSize: 12, height: 1.5)),
           ),
       ],
     );

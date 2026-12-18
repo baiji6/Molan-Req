@@ -1,7 +1,7 @@
 # Molan-Req（墨澜）
 
 用 **Flutter + Rust** 复刻 [Reqable](https://github.com/reqable/reqable-app) 的抓包调试工作台。
-当前版本 **0.9.1**，界面按平台分两套：电脑版五段式工作台，手机版底部四页签。
+当前版本 **0.9.2**，界面按平台分两套：电脑版五段式工作台，手机版底部四页签。
 0.9.0 起核心 so **不再明文进包**，改由自研加固层加密加载（见 `docs/hardening.md`）。
 
 - **Rust 核心** `core/`：MITM 代理。自签根 CA、按 SNI 现场签叶证书、HTTP/1.1 与 HTTPS 拦截、重写/Mock/拦截规则、断点暂停与改包、WebSocket 透传、结构化记录、HAR 1.2 导出、本地控制接口。
@@ -114,7 +114,7 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 仓库：https://github.com/baiji6/Molan-Req 。`.github/workflows/build.yml` 现在**只出安卓包**：
 `cargo test`（核心 + 加固）→ `flutter analyze` + `flutter test` → 交叉编译双 ABI 核心并加密 → 按 ABI 分别 `flutter build apk`（R8 + `--obfuscate` + `--split-debug-info`）→ 签名 → 打 `v*` tag 时发 Release。
 
-产物：`molan-req-arm64-v8a-0.9.1.apk`、`molan-req-armeabi-v7a-0.9.1.apk`。
+产物：`molan-req-arm64-v8a-0.9.2.apk`、`molan-req-armeabi-v7a-0.9.2.apk`。
 
 签名密钥不在仓库里，放在 Actions Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。
 
@@ -137,3 +137,31 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 
 `POST /api/ca/import` 现在直接吃 PEM、`.crt`(裸 base64)、二进制 DER;只有证书没有私钥时会存成受信证书并明确告诉你「签不了叶证书」。
 `POST /api/ca/generate` 可以重新生成根 CA(`commonName` / `organization` / `days` / `rsaBits`),旧的那组自动备份到 `backup/<时间戳>/`。
+
+## 0.9.2 变更
+
+手机端这一轮把「必须要系统参与」的几件事补齐了，同时清掉上一份复核报告里的 9 条：
+
+**手机端**
+
+- 根证书页 / 设置页新增四个入口：**从文件导入**（`ACTION_OPEN_DOCUMENT`，PEM / CRT / DER 都吃）、**生成根证书**（CN、组织、有效期可选）、**导出 PEM**（`ACTION_CREATE_DOCUMENT` 自己选目录）、**装进系统信任库**（写进「下载」再拉起系统证书安装器）。
+- 备份新增 **保存备份到文件 / 从文件恢复**，落盘同样走系统文件管理器，不再写死路径。
+- REST API 页把**请求体单独拆成一屏**（类型 + 编辑 / 语法高亮 + 格式化），并在标题栏加了 **保存到集合**（集合不存在会自动新建，同名同 URL 的请求会覆盖）。
+- 页签栏改成可横滑，6 个页签在 1080 宽的手机上不再挤出屏幕。
+- 修掉 REST API 页 **标题重复两遍**（外层 `_push` 又套了一层 `Scaffold`）。
+- 修掉工具箱页 **`编码 | 解码` 右侧被裁**（`Row` → `Wrap`，窄屏自动换行）。
+- 修掉设置卡 **「读取中…」永久转圈**：核心离线时直接显示「连不上核心」+ 重试，并把真实原因（端口占用 / 解密失败 / 权限被拒）摆在「关于」卡片里。
+- 权限补全：`FOREGROUND_SERVICE_DATA_SYNC` / `FOREGROUND_SERVICE_SPECIAL_USE` / `SYSTEM_ALERT_WINDOW` / `VIBRATE` / `RECEIVE_BOOT_COMPLETED`，`permissionState()` 里同步查 `special.OVERLAY`。
+
+**核心（Rust）**
+
+- 新增 `GET /api/backup`（全量 JSON：记录 + 规则 + 集合 + 环境变量 + 偏好）与 `POST /api/backup`（从原始 body 恢复，规则写完立刻热加载）。
+- 规则改写 body 后统一走 `sync_content_length`，不再出现「头里还是旧长度」（N1）。
+- 重放 / 快照分别走 `Store::get(id)` 和 `Store::all()`，不再「捞 5000 条再 find」（N2）。
+- 控制接口 body 上限 32 MiB，超限回 **413 + JSON**，不再静默截断（N3）。
+- 随机数改用 `getrandom`，不再直读 `/dev/urandom`（N4）。
+- WebSocket 响应侧也应用「改响应头」规则，但不换 101 状态码（N5）。
+- `rsaBits` 只接受 0 / 2048 / 3072 / 4096，其余回 400（N6）。
+- 单测从 41 涨到 **49 条全绿**（新增 `sync_content_length`、`parse_rsa_bits` 边界用例）。
+
+> 加固强度仍需说明：这是**能真实跑起来的实现**，不等于商用量产加固。字符串加密、控制流混淆、DEX 虚拟化在界面上标「复刻中」。

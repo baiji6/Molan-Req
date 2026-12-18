@@ -97,10 +97,14 @@ class _ToolsPageState extends State<ToolsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          // 手机屏放不下一行（工具 + 下拉 + 编码/解码 + 执行 会溢出去被裁），
+          // 改成 Wrap：宽屏一行排下，窄屏自动换行，谁也不挤谁。
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               const Text('工具', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-              const SizedBox(width: 16),
               DropdownButton<String>(
                 value: _op,
                 items: _ops
@@ -140,7 +144,6 @@ class _ToolsPageState extends State<ToolsPage> {
                   onChanged: (v) => setState(() => _cipher = v ?? 'cbc'),
                 ),
               ],
-              const Spacer(),
               FilledButton.icon(
                 onPressed: _busy ? null : _run,
                 icon: const Icon(Icons.play_arrow, size: 18),

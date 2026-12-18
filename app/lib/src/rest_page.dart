@@ -341,8 +341,13 @@ class _RestPageState extends State<RestPage> {
         title: const Text('REST API'),
         actions: [
           IconButton(
+            tooltip: '保存到集合',
+            onPressed: _saveToCollection,
+            icon: const Icon(Icons.bookmark_add_outlined),
+          ),
+          IconButton(
             tooltip: '导入 cURL',
-            onPressed: () => setState(() => _tab = 4),
+            onPressed: () => setState(() => _tab = 5),
             icon: const Icon(Icons.download_outlined),
           ),
           IconButton(
@@ -488,23 +493,28 @@ class _RestPageState extends State<RestPage> {
     final tabs = [
       '请求头(${_headers.where((h) => h.enabled && h.key.text.isNotEmpty).length})',
       '参数(${_params.where((p) => p.enabled && p.key.text.isNotEmpty).length})',
+      '请求体${_body.text.isEmpty ? '' : '·'}',
       '授权',
       '文档',
       '设置',
     ];
+    // 手机屏宽塞不下 6 个等分，改成可横滑；桌面端照样一行排开
     return Container(
       height: 42,
       decoration: const BoxDecoration(
         border: Border(bottom: BorderSide(color: MolanTheme.inkLine)),
       ),
-      child: Row(
-        children: [
-          for (var i = 0; i < tabs.length; i++)
-            Expanded(
-              child: InkWell(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (var i = 0; i < tabs.length; i++)
+              InkWell(
                 onTap: () => setState(() => _tab = i),
                 child: Container(
                   alignment: Alignment.center,
+                  constraints: const BoxConstraints(minWidth: 72),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
                   decoration: BoxDecoration(
                     border: Border(
                       bottom: BorderSide(
@@ -523,8 +533,8 @@ class _RestPageState extends State<RestPage> {
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -534,10 +544,12 @@ class _RestPageState extends State<RestPage> {
       case 1:
         return _kvTable(_params, '查询参数（每行 key=value，可用 {{变量}}）');
       case 2:
-        return _authPane();
+        return _bodyPane();
       case 3:
-        return _docPane();
+        return _authPane();
       case 4:
+        return _docPane();
+      case 5:
         return _settingsPane();
       default:
         return _kvTable(_headers, '请求头（每行 Key: Value）');
@@ -792,59 +804,87 @@ class _RestPageState extends State<RestPage> {
     );
   }
 
+  /// 请求体单独一屏：类型 + 编辑/高亮 + 格式化。
+  /// 以前塞在「设置」里，改个 body 要先翻两屏，手机上尤其难用。
+  Widget _bodyPane() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const Text('类型', style: TextStyle(color: MolanTheme.textDim, fontSize: 12)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                initialValue: _bodyType,
+                dropdownColor: MolanTheme.inkSoft,
+                decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
+                items: [for (final t in bodyTypes) DropdownMenuItem(value: t, child: Text(t))],
+                onChanged: (v) => setState(() => _bodyType = v ?? '无'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (_bodyType != '无')
+              IconButton(
+                tooltip: '格式化',
+                onPressed: _formatBody,
+                icon: const Icon(Icons.auto_fix_high, size: 18),
+              ),
+            if (_bodyType != '无')
+              IconButton(
+                tooltip: _bodyPreview ? '改成编辑' : '语法高亮',
+                onPressed: () => setState(() => _bodyPreview = !_bodyPreview),
+                icon: Icon(_bodyPreview ? Icons.edit_outlined : Icons.code, size: 18),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (_bodyType == '无')
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: Text(
+              '当前请求没有请求体。选一个类型（JSON / 表单 / XML / 文本 / 二进制）就能写内容。',
+              style: TextStyle(fontSize: 12, color: MolanTheme.textDim, height: 1.6),
+            ),
+          )
+        else if (_bodyPreview)
+          CodeView(
+            source: _body.text.isEmpty ? ' ' : _body.text,
+            lang: _bodyType == 'JSON' ? 'json' : (_bodyType == 'XML' ? 'xml' : 'text'),
+            maxHeight: 320,
+          )
+        else
+          TextField(
+            controller: _body,
+            maxLines: 16,
+            minLines: 10,
+            style: const TextStyle(fontSize: 12, fontFamily: 'monospace', height: 1.5),
+            decoration: const InputDecoration(
+              border: OutlineInputBorder(),
+              filled: true,
+              fillColor: MolanTheme.inkSoft,
+              hintText: '请求体内容，支持 {{变量}}',
+              hintStyle: TextStyle(color: MolanTheme.textDim, fontSize: 12),
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+        if (_bodyType != '无')
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              '发送时会自动带上 ${_contentTypeHeader.split(':').first}，不用手填；'
+              '${_body.length} 字符',
+              style: const TextStyle(fontSize: 11, color: MolanTheme.textDim),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _settingsPane() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text('请求体类型', style: TextStyle(color: MolanTheme.textDim, fontSize: 12)),
-        const SizedBox(height: 6),
-        DropdownButtonFormField<String>(
-          initialValue: _bodyType,
-          dropdownColor: MolanTheme.inkSoft,
-          decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
-          items: [for (final t in bodyTypes) DropdownMenuItem(value: t, child: Text(t))],
-          onChanged: (v) => setState(() => _bodyType = v ?? '无'),
-        ),
-        const SizedBox(height: 12),
-        if (_bodyType != '无') ...[
-          Row(
-            children: [
-              const Expanded(
-                child: Text('请求体', style: TextStyle(color: MolanTheme.textDim, fontSize: 12)),
-              ),
-              TextButton.icon(
-                onPressed: _formatBody,
-                icon: const Icon(Icons.auto_fix_high, size: 14),
-                label: const Text('格式化', style: TextStyle(fontSize: 11)),
-              ),
-              TextButton.icon(
-                onPressed: () => setState(() => _bodyPreview = !_bodyPreview),
-                icon: Icon(_bodyPreview ? Icons.edit : Icons.code, size: 14),
-                label: Text(_bodyPreview ? '编辑' : '高亮', style: const TextStyle(fontSize: 11)),
-              ),
-            ],
-          ),
-          if (_bodyPreview)
-            CodeView(
-              source: _body.text.isEmpty ? ' ' : _body.text,
-              lang: _bodyType == 'JSON' ? 'json' : (_bodyType == 'XML' ? 'xml' : 'text'),
-              maxHeight: 260,
-            )
-          else
-            TextField(
-              controller: _body,
-              maxLines: 12,
-              minLines: 6,
-              style: const TextStyle(fontSize: 12, fontFamily: 'monospace', height: 1.5),
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                filled: true,
-                fillColor: MolanTheme.inkSoft,
-                hintText: '请求体内容，支持 {{变量}}',
-                hintStyle: TextStyle(color: MolanTheme.textDim, fontSize: 12),
-              ),
-            ),
-        ],
         const SizedBox(height: 16),
         const Divider(color: MolanTheme.inkLine),
         const SizedBox(height: 8),
@@ -877,6 +917,105 @@ class _RestPageState extends State<RestPage> {
         ),
       ],
     );
+  }
+
+  /// 把「当前请求」存进 API 集合（collections.json），
+  /// 之后在集合页能一键复制成 curl 或重放。
+  Future<void> _saveToCollection() async {
+    if (_url.text.trim().isEmpty) {
+      setState(() => _error = '地址是空的，先填个 URL');
+      return;
+    }
+    final name = TextEditingController(text: '我的集合');
+    final reqName = TextEditingController(
+      text: '${_method} ${Uri.tryParse(_url.text)?.path ?? _url.text}'.trim(),
+    );
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MolanTheme.inkSoft,
+        title: const Text('保存到集合', style: TextStyle(fontSize: 15)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: name,
+              style: const TextStyle(fontSize: 13),
+              decoration: const InputDecoration(labelText: '集合名（不存在会自动新建）'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: reqName,
+              style: const TextStyle(fontSize: 13),
+              decoration: const InputDecoration(labelText: '请求名'),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '${_method} ${_url.text}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: MolanTheme.textDim),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final body = await _api.collections();
+      final list = (body['collections'] as List? ?? const [])
+          .map((e) => (e as Map).cast<String, dynamic>())
+          .toList();
+      final headers = <List<String>>[
+        for (final h in _headers)
+          if (h.enabled && h.key.text.isNotEmpty) [h.key.text, h.value.text],
+      ];
+      if (body['ok'] == false) {
+        setState(() => _error = '读集合失败：${body['error']}');
+        return;
+      }
+      final entry = <String, dynamic>{
+        'name': reqName.text.trim().isEmpty ? '${_method} ${_url.text}' : reqName.text.trim(),
+        'method': _method,
+        'url': _subst(_url.text),
+        'headers': headers,
+        'body': _subst(_body.text),
+        'bodyType': _bodyType,
+        'savedAt': DateTime.now().toIso8601String(),
+      };
+      final target = list.firstWhere(
+        (c) => '${c['name']}' == name.text.trim(),
+        orElse: () {
+          final created = <String, dynamic>{'name': name.text.trim(), 'requests': <dynamic>[]};
+          list.add(created);
+          return created;
+        },
+      );
+      final requests = ((target['requests'] as List?) ?? const []).toList()
+        ..removeWhere((r) =>
+            r is Map && '${r['method']}' == _method && '${r['url']}' == entry['url'])
+        ..add(entry);
+      target['requests'] = requests;
+      final saved = await _api.saveCollections({'collections': list});
+      setState(() => _error = saved['ok'] == true
+          ? ''
+          : '保存失败：${saved['error']}');
+      if (saved['ok'] == true && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('已存进「${name.text.trim()}」'),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      setState(() => _error = '保存失败：$e');
+    }
   }
 
   void _formatBody() {

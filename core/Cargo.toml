@@ -37,3 +37,5 @@ flate2 = "1"
 brotli = "7"
 uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
+# 跨平台取随机数：Android/Windows 上都没有 /dev/urandom
+getrandom = "0.2"

@@ -24,6 +24,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- 检查更新后直接装新包（不声明的话点安装会静默失败） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 抓包前台服务：Android 14 起 specialUse 也要单独声明，否则 startForeground 抛 SecurityException -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- 常驻状态球 / 悬浮入口 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 通知与震动：抓包暂停/出错要能提醒 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 开机后按用户开关恢复监听（默认关，设置里打开） -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:label="墨澜 Molan-Req"

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'models.dart';
 
@@ -82,6 +83,41 @@ extension CoreApiExtra on CoreApi {
       jsonDecode(await _read('GET', '/api/runtimes')) as Map<String, dynamic>;
 
   Future<Map<String, dynamic>> importCa(String pem) => _postJsonBytes('/api/ca/import', pem);
+
+  /// 直接丢原始字节（PEM 文本 / DER 二进制都行），走同一条导入通道。
+  Future<Map<String, dynamic>> importCaBytes(List<int> bytes) async {
+    final req = await _client.openUrl('POST', Uri.parse('$baseUrl/api/ca/import'));
+    final data = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+    req.contentLength = data.length;
+    req.add(data);
+    final resp = await req.close();
+    final text = await resp.transform(utf8.decoder).join();
+    return jsonDecode(text) as Map<String, dynamic>;
+  }
+
+  /// 重新生成根 CA（旧的自动备份到 `backup/<时间戳>/`）。
+  Future<Map<String, dynamic>> generateCa({
+    String commonName = '',
+    String organization = '',
+    int days = 3650,
+    int rsaBits = 0,
+  }) =>
+      _postJson('/api/ca/generate', {
+        'commonName': commonName,
+        'organization': organization,
+        'days': days,
+        'rsaBits': rsaBits,
+      });
+
+  /// 证书 + 私钥的 PEM 全文，用来「另存为」到手机里。
+  Future<String> caExportText() => _read('GET', '/api/ca/export');
+
+  /// 全量备份（记录 + 规则 + 集合 + 环境变量 + 偏好）的 JSON 文本。
+  Future<String> backupJson() => _read('GET', '/api/backup');
+
+  /// 从一段备份 JSON 恢复。
+  Future<Map<String, dynamic>> restoreBackup(String json) =>
+      _postJsonBytes('/api/backup', json);
 
   Future<Map<String, dynamic>> _postJsonBytes(String path, String body) async {
     final req = await _client.openUrl('POST', Uri.parse('$baseUrl$path'));

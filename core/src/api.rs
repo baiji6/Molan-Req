@@ -49,10 +49,24 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
             }
         }
     }
-    let mut req_body = vec![0u8; content_length.min(1 << 20)];
+    // 1 MiB 硬截断会把 >1MB 的 HAR 导入、大证书直接切成半截 JSON，
+    // 解析失败还回 400，看起来像「格式不对」。真上限给到 32 MiB，超了明确回 413。
+    const MAX_CTRL_BODY: usize = 32 << 20;
+    if content_length > MAX_CTRL_BODY {
+        return send_json(
+            reader.into_inner(),
+            413,
+            serde_json::json!({
+                "ok": false,
+                "error": format!("请求体 {content_length} B 超过上限 {MAX_CTRL_BODY} B"),
+            }),
+        )
+        .await;
+    }
+    let mut req_body = vec![0u8; content_length];
     if content_length > 0 {
         use tokio::io::AsyncReadExt;
-        let _ = reader.read_exact(&mut req_body).await;
+        reader.read_exact(&mut req_body).await?;
     }
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p.to_string(), q.to_string()),
@@ -127,8 +141,7 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
         }
         ("POST", "/api/replay") => {
             let id: u64 = param("id").and_then(|v| v.parse().ok()).unwrap_or(0);
-            let (recs, _, _) = store.list(0, 5000);
-            match recs.into_iter().find(|r| r.id == id) {
+            match store.get(id) {
                 Some(rec) => match replay::replay(&rec, 262_144).await {
                     Ok(mut new_rec) => {
                         new_rec.id = store.reserve_id();
@@ -240,7 +253,8 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
         }
         ("POST", "/api/storage/save") => {
             let cfg = storage::load_config(&data_dir);
-            let (records, _, _) = store.list(0, 5000);
+            // 快照要的就是全量，别用分页接口捞（cap 已经 20000）
+            let records = store.all();
             let rules_text = std::fs::read_to_string(data_dir.join("rules.json")).unwrap_or_default();
             let payload = serde_json::json!({
                 "app": "molan-req",
@@ -280,6 +294,74 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
                 }
                 Err(e) => (502, "application/json", serde_json::json!({ "ok": false, "error": format!("{e:#}") }).to_string()),
             }
+        }
+        // —— 全量备份：手机上没有「导出到文件」的入口，只能靠这一对接口把
+        //    JSON 交给系统文件选择器写盘，或从用户挑的文件里读回来 ——
+        ("GET", "/api/backup") => {
+            let read_json = |name: &str| -> serde_json::Value {
+                std::fs::read_to_string(data_dir.join(name))
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                    .unwrap_or(serde_json::Value::Null)
+            };
+            let payload = serde_json::json!({
+                "app": "molan-req",
+                "version": env!("CARGO_PKG_VERSION"),
+                "savedAt": crate::record::now_iso(),
+                "records": store.all(),
+                "rules": read_json("rules.json"),
+                "collections": read_json("collections.json"),
+                "env": read_json("env.json"),
+                "prefs": read_json("prefs.json"),
+            });
+            let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+            (200, "application/json", text)
+        }
+        ("POST", "/api/backup") => {
+            let v: serde_json::Value = match serde_json::from_slice(&req_body) {
+                Ok(v) => v,
+                Err(e) => {
+                    return send_json(
+                        reader.into_inner(),
+                        400,
+                        serde_json::json!({ "ok": false, "error": format!("不是合法 JSON: {e}") }),
+                    )
+                    .await
+                }
+            };
+            let mut wrote = Vec::new();
+            for name in ["rules", "collections", "env", "prefs"] {
+                if let Some(v) = v.get(name) {
+                    if !v.is_null() {
+                        if std::fs::write(data_dir.join(format!("{name}.json")), v.to_string()).is_ok() {
+                            wrote.push(name);
+                        }
+                    }
+                }
+            }
+            // 规则是热加载的，写完立刻生效，别让用户重启核心
+            if wrote.contains(&"rules") {
+                if let Ok(text) = std::fs::read_to_string(data_dir.join("rules.json")) {
+                    if let Ok(set) = rules::RuleSet::from_json(&text) {
+                        rules::replace(set);
+                    }
+                }
+            }
+            let mut n = 0usize;
+            if let Some(arr) = v.get("records").and_then(|r| r.as_array()) {
+                for item in arr {
+                    if let Ok(mut rec) = serde_json::from_value::<crate::record::Record>(item.clone()) {
+                        rec.id = store.reserve_id();
+                        store.push(rec);
+                        n += 1;
+                    }
+                }
+            }
+            (
+                200,
+                "application/json",
+                serde_json::json!({ "ok": true, "imported": n, "files": wrote }).to_string(),
+            )
         }
         ("GET", "/api/runtimes") => {
             let mut out = serde_json::Map::new();
@@ -372,7 +454,19 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
             let cn = v.get("commonName").and_then(|x| x.as_str()).unwrap_or("");
             let org = v.get("organization").and_then(|x| x.as_str()).unwrap_or("");
             let days = v.get("days").and_then(|x| x.as_i64()).unwrap_or(3650);
-            let bits = v.get("rsaBits").and_then(|x| x.as_u64()).unwrap_or(0) as u16;
+            // 0 = 用默认算法（ecdsa P-256）；否则只接受 2048/3072/4096，
+            // 别再 `as u16` 悄悄截断成另一个合法位长
+            let bits = match parse_rsa_bits(&v) {
+                Ok(b) => b,
+                Err(e) => {
+                    return send_json(
+                        reader.into_inner(),
+                        400,
+                        serde_json::json!({ "ok": false, "error": e }),
+                    )
+                    .await
+                }
+            };
             match ca.generate(cn, org, days, bits) {
                 Ok(g) => {
                     crate::listen::note_ca_imported();
@@ -629,6 +723,32 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
     Ok(())
 }
 
+/// 直接回一段 JSON 就结束这次连接（早返回场景用，别跟主 match 的元组混）。
+async fn send_json(sock: TcpStream, status: u16, value: serde_json::Value) -> Result<()> {
+    let body = value.to_string();
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+         Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        reason_phrase(status),
+        body.len()
+    );
+    let mut sock = sock;
+    sock.write_all(head.as_bytes()).await?;
+    sock.write_all(body.as_bytes()).await?;
+    sock.flush().await?;
+    Ok(())
+}
+
+/// `rsaBits` 只在 0（默认算法）/ 2048 / 3072 / 4096 里选，
+/// 别再用 `as u16` 悄悄把 70000 截成 4464 这种怪值。
+fn parse_rsa_bits(v: &serde_json::Value) -> Result<u16, String> {
+    match v.get("rsaBits").and_then(|x| x.as_u64()).unwrap_or(0) {
+        0 => Ok(0),
+        b @ 2048..=4096 if b % 1024 == 0 => Ok(b as u16),
+        b => Err(format!("rsaBits 只支持 2048/3072/4096，收到 {b}")),
+    }
+}
+
 /// 状态行里的原因短语。以前一律写 `OK`，404/502 也显示成 200 OK，抓包看着很乱。
 fn reason_phrase(status: u16) -> &'static str {
     match status {
@@ -653,5 +773,26 @@ fn reason_phrase(status: u16) -> &'static str {
         503 => "Service Unavailable",
         504 => "Gateway Timeout",
         _ => "Status",
+    }
+}
+
+#[cfg(test)]
+mod api_tests {
+    use super::*;
+
+    /// rsaBits 以前 `as u16` 会把 70000 截成 4464，生成出一把谁都不认识的密钥。
+    #[test]
+    fn rsa_bits_rejects_silly_values() {
+        let v = serde_json::json!({ "rsaBits": 70000 });
+        assert!(parse_rsa_bits(&v).is_err());
+        let v = serde_json::json!({ "rsaBits": 1500 });
+        assert!(parse_rsa_bits(&v).is_err());
+    }
+
+    #[test]
+    fn rsa_bits_accepts_supported_lengths() {
+        assert_eq!(parse_rsa_bits(&serde_json::json!({})), Ok(0));
+        assert_eq!(parse_rsa_bits(&serde_json::json!({ "rsaBits": 2048 })), Ok(2048));
+        assert_eq!(parse_rsa_bits(&serde_json::json!({ "rsaBits": 4096 })), Ok(4096));
     }
 }

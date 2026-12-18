@@ -161,6 +161,19 @@ impl RuleSet {
         Effect::Continue
     }
 
+    /// 只改响应头，不动状态行和 body。
+    ///
+    /// WebSocket 的 101 握手不能换状态码，但「加/删响应头」是有意义的，
+    /// 所以单独开一个入口，别让 Mock/Block 把 101 改成 200。
+    pub fn apply_response_headers(&self, method: &str, url: &str, headers: &mut Vec<(String, String)>) {
+        for r in self.matched(method, url) {
+            if let Action::ResponseHeader { name, value } = &r.action {
+                headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+                headers.push((name.clone(), value.clone()));
+            }
+        }
+    }
+
     /// 响应回来之后：改状态码、改头、改 body
     pub fn apply_response(&self, method: &str, url: &str, status: &mut u16, head: &mut Head, body: &mut Vec<u8>) {
         for r in self.matched(method, url) {

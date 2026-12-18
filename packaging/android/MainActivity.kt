@@ -1,9 +1,11 @@
 package __PACKAGE__
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.MediaStore
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -26,6 +28,14 @@ class MainActivity : FlutterActivity() {
     private val prefsName = "molan_native"
     private val requestCode = 0x4D4C
     private var pendingResult: MethodChannel.Result? = null
+
+    // 系统文件选择器是异步的，结果要等 onActivityResult 回来再交给 Dart
+    private val reqOpenDoc = 0x4D4D
+    private val reqSaveDoc = 0x4D4E
+    private var pendingOpen: MethodChannel.Result? = null
+    private var pendingSave: MethodChannel.Result? = null
+    private var pendingSaveName: String = "molan.json"
+    private var pendingSaveBytes: ByteArray? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,6 +103,69 @@ class MainActivity : FlutterActivity() {
                         startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
                         result.success(true)
                     }
+                    // 让用户挑一个文件（导入证书 / 恢复备份都走这里）
+                    "openDocument" -> {
+                        if (pendingOpen != null) {
+                            result.error("busy", "上一个文件选择器还没关", null)
+                        } else {
+                            pendingOpen = result
+                            val mimes = call.argument<List<String>>("mimeTypes")
+                                ?: listOf("*/*")
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(Intent.EXTRA_MIME_TYPES, mimes.toTypedArray())
+                            }
+                            try {
+                                startActivityForResult(intent, reqOpenDoc)
+                            } catch (e: Exception) {
+                                pendingOpen = null
+                                result.error("no_picker", e.message, null)
+                            }
+                        }
+                    }
+                    // 让用户选个地方保存（导出证书 / 备份 JSON）
+                    "saveDocument" -> {
+                        val name = call.argument<String>("name") ?: "molan.bin"
+                        val mime = call.argument<String>("mime") ?: "application/octet-stream"
+                        val b64 = call.argument<String>("base64") ?: ""
+                        if (pendingSave != null) {
+                            result.error("busy", "上一个保存对话框还没关", null)
+                        } else {
+                            pendingSave = result
+                            pendingSaveName = name
+                            // 内容先解码留在内存里：写盘要等用户选完路径
+                            pendingSaveBytes = try {
+                                android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                            } catch (e: Exception) {
+                                ByteArray(0)
+                            }
+                            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = mime
+                                putExtra(Intent.EXTRA_TITLE, name)
+                            }
+                            try {
+                                startActivityForResult(intent, reqSaveDoc)
+                            } catch (e: Exception) {
+                                pendingSave = null
+                                result.error("no_picker", e.message, null)
+                            }
+                        }
+                    }
+                    // 把根证书写到「下载」再用系统证书安装器打开：
+                    // 应用没法直接把自己塞进系统信任库，只能走这一下用户确认
+                    "installCa" -> {
+                        val pem = call.argument<String>("pem")
+                        if (pem.isNullOrBlank()) {
+                            result.error("empty", "证书内容为空", null)
+                        } else {
+                            result.success(installCa(pem))
+                        }
+                    }
+                    "canDrawOverlays" -> result.success(
+                        Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)
+                    )
                     else -> result.notImplemented()
                 }
             }
@@ -107,6 +180,11 @@ class MainActivity : FlutterActivity() {
         }
         if (Build.VERSION.SDK_INT <= 29) {
             list.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+        // 抓包常驻通知（Android 14 起前台服务要声明类型，否则 startForeground 直接抛）
+        if (Build.VERSION.SDK_INT >= 34) {
+            list.add(Manifest.permission.FOREGROUND_SERVICE_DATA_SYNC)
+            list.add(Manifest.permission.FOREGROUND_SERVICE_SPECIAL_USE)
         }
         return list
     }
@@ -125,6 +203,9 @@ class MainActivity : FlutterActivity() {
         // 「管理所有文件」是特殊权限，用 Environment 查，不能走 checkSelfPermission
         out["special.ALL_FILES"] =
             Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+        // 悬浮窗：常驻抓包状态球用得上，同属特殊权限
+        out["special.OVERLAY"] =
+            Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)
         return out
     }
 
@@ -148,6 +229,105 @@ class MainActivity : FlutterActivity() {
                 pendingResult = null
                 result.error("request_failed", e.message, null)
             }
+        }
+    }
+
+    @Deprecated("Flutter 嵌入层仍走这条老回调")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri: Uri? = data?.data
+        when (requestCode) {
+            reqOpenDoc -> {
+                val cb = pendingOpen ?: return
+                pendingOpen = null
+                if (resultCode != RESULT_OK || uri == null) {
+                    cb.success(null)
+                    return
+                }
+                try {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: ByteArray(0)
+                    cb.success(
+                        mapOf(
+                            "name" to (queryName(uri) ?: "file.bin"),
+                            "size" to bytes.size,
+                            "base64" to android.util.Base64.encodeToString(
+                                bytes, android.util.Base64.NO_WRAP
+                            ),
+                        )
+                    )
+                } catch (e: Exception) {
+                    cb.error("read_failed", e.message, null)
+                }
+            }
+            reqSaveDoc -> {
+                val cb = pendingSave ?: return
+                pendingSave = null
+                if (resultCode != RESULT_OK || uri == null) {
+                    cb.success(null)
+                    return
+                }
+                try {
+                    val bytes = pendingSaveBytes ?: ByteArray(0)
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    cb.success(
+                        mapOf(
+                            "uri" to uri.toString(),
+                            "name" to pendingSaveName,
+                            "size" to bytes.size,
+                        )
+                    )
+                } catch (e: Exception) {
+                    cb.error("write_failed", e.message, null)
+                } finally {
+                    pendingSaveBytes = null
+                }
+            }
+        }
+    }
+
+    /** 查询选择器返回的显示文件名。 */
+    private fun queryName(uri: Uri): String? {
+        return try {
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+            } ?: uri.lastPathSegment
+        } catch (e: Exception) {
+            uri.lastPathSegment
+        }
+    }
+
+    /** 写进「下载」，再交给系统证书安装器。 */
+    private fun installCa(pem: String): Map<String, Any?> {
+        if (Build.VERSION.SDK_INT < 29) {
+            return mapOf(
+                "ok" to false,
+                "error" to "Android 10 以下请先用「导出证书」存成 .crt，再手动点开安装"
+            )
+        }
+        return try {
+            val name = "molan-req-ca.crt"
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, "application/x-x509-ca-cert")
+            }
+            val uri = contentResolver.insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+            ) ?: return mapOf("ok" to false, "error" to "写不进下载目录")
+            contentResolver.openOutputStream(uri)?.use { it.write(pem.toByteArray()) }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/x-x509-ca-cert")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+            mapOf(
+                "ok" to true,
+                "path" to "下载/$name",
+                "note" to "系统证书安装器已打开，按提示确认即可"
+            )
+        } catch (e: Exception) {
+            mapOf("ok" to false, "error" to (e.message ?: e.toString()))
         }
     }
 

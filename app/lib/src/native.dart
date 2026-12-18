@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io' show Platform;
+import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
@@ -79,6 +81,16 @@ class NativeHost {
         return '网络（抓包核心监听与转发）';
       case 'special.ALL_FILES':
         return '所有文件访问（导出 HAR / 备份）';
+      case 'special.OVERLAY':
+        return '悬浮窗（常驻抓包状态球）';
+      case 'android.permission.FOREGROUND_SERVICE_DATA_SYNC':
+        return '前台服务·数据传输（常驻抓包）';
+      case 'android.permission.FOREGROUND_SERVICE_SPECIAL_USE':
+        return '前台服务·特殊用途（本地代理）';
+      case 'android.permission.VIBRATE':
+        return '震动（抓包告警）';
+      case 'android.permission.RECEIVE_BOOT_COMPLETED':
+        return '开机自启（按开关恢复监听）';
       default:
         return key.split('.').last;
     }
@@ -102,6 +114,65 @@ class NativeHost {
     try {
       await _ch.invokeMethod('openAppSettings');
     } catch (_) {}
+  }
+
+  /// 调系统文件选择器挑一个文件，返回文件名和原始字节。
+  /// 用户取消返回 null。桌面上没有这个通道，直接返回 null。
+  static Future<({String name, Uint8List bytes})?> openDocument({
+    List<String> mimeTypes = const ['*/*'],
+  }) async {
+    if (!isMobile) return null;
+    try {
+      final r = await _ch.invokeMapMethod<String, dynamic>('openDocument', {
+        'mimeTypes': mimeTypes,
+      });
+      if (r == null) return null;
+      final b64 = (r['base64'] ?? '') as String;
+      return (
+        name: (r['name'] ?? 'file.bin') as String,
+        bytes: base64Decode(b64),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 调系统「另存为」，把字节写到用户挑的位置；返回落盘路径（取消返回 null）。
+  static Future<String?> saveDocument({
+    required String name,
+    required String mime,
+    required Uint8List bytes,
+  }) async {
+    if (!isMobile) return null;
+    try {
+      final r = await _ch.invokeMapMethod<String, dynamic>('saveDocument', {
+        'name': name,
+        'mime': mime,
+        'base64': base64Encode(bytes),
+      });
+      if (r == null) return null;
+      return (r['name'] ?? name) as String;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 把根证书写进「下载」并拉起系统证书安装器。
+  /// 返回 (ok, 提示文字)。
+  static Future<({bool ok, String message})> installCa(String pem) async {
+    if (!isMobile) return (ok: false, message: '桌面端请手动导入到系统信任库');
+    try {
+      final r = await _ch.invokeMapMethod<String, dynamic>('installCa', {'pem': pem});
+      if (r == null) return (ok: false, message: '系统没有响应');
+      if (r['ok'] == true) {
+        return (ok: true, message: '已存到 ${r['path']}，${r['note'] ?? ''}');
+      }
+      return (ok: false, message: (r['error'] ?? '安装失败').toString());
+    } on PlatformException catch (e) {
+      return (ok: false, message: e.message ?? '安装失败');
+    } catch (e) {
+      return (ok: false, message: '$e');
+    }
   }
 
   static Future<void> openWifiSettings() async {

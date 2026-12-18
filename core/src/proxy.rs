@@ -269,10 +269,16 @@ pre{{background:#16263a;padding:12px;border-radius:8px;overflow:auto;font-size:1
         }
 
         // —— 重写 / Mock / 拦截规则（命中就不连上游）——
+        let body_before = req_body.len();
         let rule_effect = match rules::global().read() {
             Ok(set) => set.apply_request(&method, &url, &mut head, &mut req_body),
             Err(_) => Effect::Continue,
         };
+        // 规则改过 body 就必须重算 Content-Length：头里还是旧长度时，
+        // 上游要么只读到旧长度就结束（截断），要么等满新长度（卡住超时）。
+        if req_body.len() != body_before {
+            sync_content_length(&mut head, req_body.len());
+        }
         match rule_effect {
             Effect::Hold { rule } => {
                 println!("[bp] 命中规则 {rule}，挂起等待放行");
@@ -321,11 +327,7 @@ pre{{background:#16263a;padding:12px;border-radius:8px;overflow:auto;font-size:1
                             head.headers = h;
                         }
                         if let Some(b) = body {
-                            if b.is_empty() {
-                                head.remove("content-length");
-                            } else {
-                                head.set("Content-Length", &b.len().to_string());
-                            }
+                            sync_content_length(&mut head, b.len());
                             req_body = b;
                         }
                     }
@@ -573,7 +575,11 @@ pre{{background:#16263a;padding:12px;border-radius:8px;overflow:auto;font-size:1
         };
 
         match outcome {
-            Ok((resp, _leftover, bytes)) => {
+            Ok((mut resp, _leftover, bytes)) => {
+                // 响应侧规则对 WebSocket 只放「改响应头」：101 换状态码会把客户端搞死
+                if let Ok(set) = rules::global().read() {
+                    set.apply_response_headers(&method, &url, &mut resp.headers);
+                }
                 let status: u16 = resp
                     .line
                     .split_whitespace()
@@ -657,6 +663,14 @@ pre{{background:#16263a;padding:12px;border-radius:8px;overflow:auto;font-size:1
     }
 }
 
+/// 把请求头里的长度字段对齐到真实 body：
+/// - 去掉 `Transfer-Encoding`（chunked 会把 Content-Length 顶掉，两者只能留一个）
+/// - 没有 body 时也写成 `Content-Length: 0`，别留一个旧的非零值让上游干等
+fn sync_content_length(head: &mut Head, len: usize) {
+    head.remove("transfer-encoding");
+    head.set("Content-Length", &len.to_string());
+}
+
 fn render_head(h: &Head) -> String {
     let mut out = String::with_capacity(256);
     out.push_str(&h.line);
@@ -716,4 +730,47 @@ pub async fn read_api_line(reader: &mut BufReader<TcpStream>) -> Result<Option<S
         return Ok(None);
     }
     Ok(Some(line))
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+    use crate::http1::Head;
+
+    fn head_with(pairs: &[(&str, &str)]) -> Head {
+        Head {
+            line: "POST /x HTTP/1.1".into(),
+            headers: pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        }
+    }
+
+    /// 规则改完 body 必须把 Content-Length 换成新长度，
+    /// 否则上游按旧长度截断（改长）/ 干等（改短）。
+    #[test]
+    fn syncs_content_length_after_body_rewrite() {
+        let mut h = head_with(&[("Content-Length", "3"), ("Accept", "*/*")]);
+        sync_content_length(&mut h, 11);
+        assert_eq!(h.get("content-length"), Some("11"));
+        assert_eq!(h.get("accept"), Some("*/*"));
+        // 不能出现两条 content-length
+        assert_eq!(
+            h.headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                .count(),
+            1
+        );
+    }
+
+    /// chunked 和 Content-Length 只能留一个，不然上游按错的那个读。
+    #[test]
+    fn sync_drops_transfer_encoding() {
+        let mut h = head_with(&[("Transfer-Encoding", "chunked")]);
+        sync_content_length(&mut h, 0);
+        assert_eq!(h.get("transfer-encoding"), None);
+        assert_eq!(h.get("content-length"), Some("0"));
+    }
 }

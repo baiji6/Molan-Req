@@ -160,6 +160,22 @@ impl Store {
         self.inner.lock().unwrap().iter().cloned().collect()
     }
 
+    /// 按 id 精确取一条：重放走这里，别再靠「捞 5000 条再 find」——
+    /// 记录上限已经 20000，捞不到就是 404，跟「不存在」混一起了。
+    pub fn get(&self, id: u64) -> Option<Record> {
+        self.inner
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+    }
+
+    /// 全量快照：导出/保存走这里，上限就是 Store 的 cap。
+    pub fn all(&self) -> Vec<Record> {
+        self.inner.lock().unwrap().iter().cloned().collect()
+    }
+
     pub fn clear(&self) {
         self.inner.lock().unwrap().clear();
     }

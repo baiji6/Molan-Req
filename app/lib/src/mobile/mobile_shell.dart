@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../api.dart';
@@ -114,15 +117,19 @@ class _MobileShellState extends State<MobileShell> {
     }
   }
 
-  void _push(String title, Widget child) {
+  void _push(String title, Widget child, {bool bare = false}) {
+    // bare = 这个页面自己已经是完整 Scaffold（比如 REST API 页），
+    // 再套一层就会出现两个 AppBar，标题重复两遍。
     Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => Scaffold(
-        appBar: AppBar(
-          title: Text(title, style: const TextStyle(fontSize: 15)),
-          backgroundColor: MolanTheme.inkSoft,
-        ),
-        body: child,
-      ),
+      builder: (_) => bare
+          ? child
+          : Scaffold(
+              appBar: AppBar(
+                title: Text(title, style: const TextStyle(fontSize: 15)),
+                backgroundColor: MolanTheme.inkSoft,
+              ),
+              body: child,
+            ),
     ));
   }
 
@@ -234,7 +241,7 @@ class _MobileShellState extends State<MobileShell> {
         actions: [
           IconButton(
             tooltip: '根证书',
-            onPressed: () => _push('根证书', _CertPage(api: _api)),
+            onPressed: () => _push('根证书', _CertPage(api: _api), bare: false),
             icon: const Icon(Icons.verified_user_outlined, size: 20),
           ),
           PopupMenuButton<String>(
@@ -242,7 +249,8 @@ class _MobileShellState extends State<MobileShell> {
             onSelected: (v) {
               switch (v) {
                 case 'rest':
-                  _push('REST API', RestPage(api: _api));
+                  // RestPage 自带 Scaffold + AppBar，不能再套
+                  _push('REST API', RestPage(api: _api), bare: true);
                   break;
                 case 'env':
                   _push('环境变量', EnvPage(api: _api));
@@ -293,8 +301,9 @@ class _MobileShellState extends State<MobileShell> {
           icon: Icons.settings_outlined,
           title: '设置',
           subtitle: '保存位置、检测更新、运行时、导入证书',
+          // 抽空的高度会被裁掉最后一张卡片，给够空间让它自己滚
           child: SizedBox(
-            height: 460,
+            height: 560,
             child: SettingsPage(api: _api, currentVersion: widget.version),
           ),
         ),
@@ -312,6 +321,20 @@ class _MobileShellState extends State<MobileShell> {
               Text('加固层 ${CoreBridge.guardStatus}',
                   style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
               const SizedBox(height: 6),
+              // 核心没起来时（端口被占 / 解密失败 / 权限被拒）这里能重来一次，
+              // 并且把真实原因显示出来，不用去翻 logcat
+              TextButton.icon(
+                onPressed: () async {
+                  await CoreBridge.ensureStarted();
+                  await _refreshHealth();
+                  if (mounted) setState(() {});
+                },
+                icon: const Icon(Icons.restart_alt, size: 16),
+                label: Text(
+                  _online ? '重启核心' : '重试启动核心（${CoreBridge.status}）',
+                  style: const TextStyle(fontSize: 11),
+                ),
+              ),
               const Text(
                 '手机上没有系统级代理开关，需要在 Wi-Fi 设置里手动填代理地址；'
                 'VPN 方式的应用内接管还没做（复刻中）。',
@@ -437,6 +460,8 @@ class _CertPage extends StatefulWidget {
 
 class _CertPageState extends State<_CertPage> {
   String _pem = '';
+  String _status = '';
+  bool _busy = false;
 
   @override
   void initState() {
@@ -453,6 +478,90 @@ class _CertPageState extends State<_CertPage> {
     }
   }
 
+  /// 从系统文件管理器挑 PEM / CRT / DER 导入。
+  Future<void> _import() async {
+    setState(() => _busy = true);
+    try {
+      final picked = await NativeHost.openDocument(
+        mimeTypes: const [
+          'application/x-pem-file',
+          'application/x-x509-ca-cert',
+          'application/pkix-cert',
+          'application/octet-stream',
+          'text/plain',
+        ],
+      );
+      if (picked == null) {
+        setState(() => _status = '已取消');
+        return;
+      }
+      final res = await widget.api.importCaBytes(picked.bytes);
+      await _load();
+      if (!mounted) return;
+      setState(() => _status = res['ok'] == true
+          ? '已导入 ${picked.name}（${picked.bytes.length} B）\n指纹 ${res['fingerprint']}\n'
+              '${res['signing'] == true ? '可以签发叶证书' : '只有证书没有私钥，只能当受信证书'}'
+          : '导入失败：${res['error']}');
+    } catch (e) {
+      setState(() => _status = '导入失败：$e');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
+  /// 重新生成一把（旧的自动备份）。
+  Future<void> _generate() async {
+    setState(() => _busy = true);
+    try {
+      final res = await widget.api.generateCa(
+        commonName: 'Molan-Req Root CA',
+        organization: 'Molan',
+        days: 3650,
+      );
+      await _load();
+      if (!mounted) return;
+      setState(() => _status = res['ok'] == true
+          ? '新根证书已生效\nCN ${res['commonName']} · ${res['days']} 天\n指纹 ${res['fingerprint']}'
+          : '生成失败：${res['error']}');
+    } catch (e) {
+      setState(() => _status = '生成失败：$e');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
+  /// 导出「证书 + 私钥」到手机里（自己选目录）。
+  Future<void> _export() async {
+    setState(() => _busy = true);
+    try {
+      final pem = await widget.api.caExportText();
+      final saved = await NativeHost.saveDocument(
+        name: 'molan-req-ca.pem',
+        mime: 'application/x-pem-file',
+        bytes: Uint8List.fromList(utf8.encode(pem)),
+      );
+      setState(() => _status = saved == null ? '已取消' : '已导出 $saved');
+    } catch (e) {
+      setState(() => _status = '导出失败：$e');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
+  /// 交给系统证书安装器（写到「下载」再拉起安装界面）。
+  Future<void> _install() async {
+    setState(() => _busy = true);
+    try {
+      final pem = await widget.api.caPemText();
+      final r = await NativeHost.installCa(pem);
+      setState(() => _status = r.ok ? r.message : '安装失败：${r.message}');
+    } catch (e) {
+      setState(() => _status = '安装失败：$e');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Padding(
@@ -461,10 +570,39 @@ class _CertPageState extends State<_CertPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            '手机上装根证书：下载后到「设置 → 安全 → 加密与凭据 → 安装证书 → CA 证书」导入。'
-            'Android 7 起应用默认不信任用户证书，第三方应用抓包需要在目标应用里单独放行。',
-            style: TextStyle(fontSize: 11, color: MolanTheme.textDim),
+            '手机上装根证书：点「装进系统信任库」后按系统提示确认即可；'
+            'Android 7 起应用默认不信任用户证书，第三方应用抓包要在目标应用里单独放行。',
+            style: TextStyle(fontSize: 11, color: MolanTheme.textDim, height: 1.6),
           ),
+          const SizedBox(height: 10),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            FilledButton.icon(
+              onPressed: _busy ? null : _import,
+              icon: const Icon(Icons.file_open_outlined, size: 16),
+              label: const Text('从文件导入', style: TextStyle(fontSize: 12)),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _generate,
+              icon: const Icon(Icons.autorenew, size: 16),
+              label: const Text('生成根证书', style: TextStyle(fontSize: 12)),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _export,
+              icon: const Icon(Icons.ios_share, size: 16),
+              label: const Text('导出 PEM', style: TextStyle(fontSize: 12)),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _install,
+              icon: const Icon(Icons.verified_user_outlined, size: 16),
+              label: const Text('装进系统信任库', style: TextStyle(fontSize: 12)),
+            ),
+          ]),
+          if (_status.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: SelectableText(_status,
+                  style: const TextStyle(fontSize: 11, color: MolanTheme.mint, height: 1.5)),
+            ),
           const SizedBox(height: 10),
           Expanded(
             child: Container(

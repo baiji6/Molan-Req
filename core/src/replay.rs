@@ -30,26 +30,6 @@ fn split_url(url: &str) -> Option<(String, String, String, u16)> {
     Some((scheme.to_string(), host, path, port))
 }
 
-fn b64_decode(s: &str) -> Option<Vec<u8>> {
-    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = Vec::new();
-    let mut buf = 0u32;
-    let mut bits = 0u32;
-    for c in s.bytes() {
-        if c == b'=' || c.is_ascii_whitespace() {
-            continue;
-        }
-        let v = T.iter().position(|&x| x == c)? as u32;
-        buf = (buf << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-            buf &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
-}
 
 pub async fn replay(rec: &Record, body_keep: usize) -> Result<Record> {
     let (scheme, host, path, port) =
@@ -77,7 +57,7 @@ pub async fn replay(rec: &Record, body_keep: usize) -> Result<Record> {
     head.set("Connection", "close");
 
     let body: Vec<u8> = match rec.request_body.encoding.as_str() {
-        "base64" => b64_decode(&rec.request_body.data).unwrap_or_default(),
+        "base64" => crate::tools::b64_decode(&rec.request_body.data).unwrap_or_default(),
         _ => rec.request_body.data.as_bytes().to_vec(),
     };
     if !body.is_empty() {
@@ -172,7 +152,11 @@ mod tests {
 
     #[test]
     fn decodes_base64() {
-        assert_eq!(b64_decode("aGVsbG8=").unwrap(), b"hello".to_vec());
-        assert_eq!(b64_decode("5L2g5aW9").unwrap(), "你好".as_bytes().to_vec());
+        // 统一走 tools 里那一份实现（全项目只此一份）
+        assert_eq!(crate::tools::b64_decode("aGVsbG8=").unwrap(), b"hello".to_vec());
+        assert_eq!(
+            crate::tools::b64_decode("5L2g5aW9").unwrap(),
+            "你好".as_bytes().to_vec()
+        );
     }
 }
