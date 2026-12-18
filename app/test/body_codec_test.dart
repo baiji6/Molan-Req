@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:molan_req/src/body_codec.dart' as bc;
+import 'package:rea_cross/src/body_codec.dart' as bc;
 
 void main() {
   test('url 解码：中文、空格、加号', () {
