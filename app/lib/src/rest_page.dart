@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'body_codec.dart' as bc;
 import 'curl.dart' as curl;
 import 'highlight.dart';
 import 'theme.dart';
@@ -94,6 +95,8 @@ class _RestPageState extends State<RestPage> {
   bool _bodyPreview = false;
   String _error = '';
   Map<String, dynamic> _resp = const {};
+  /// 响应体的二次解码方式：原样 / URL / 表单 / HTML 实体 / Base64 / 全试一遍
+  String _decode = '原样';
 
   @override
   void initState() {
@@ -891,7 +894,16 @@ class _RestPageState extends State<RestPage> {
     final status = (_resp['status'] as num?)?.toInt() ?? 0;
     final ms = (_resp['durationMs'] as num?)?.toInt() ?? 0;
     final headers = _resp['headers'] as List? ?? const [];
-    final body = '${_resp['body'] ?? ''}';
+    final raw = '${_resp['body'] ?? ''}';
+    final body = switch (_decode) {
+      'URL 解码' => bc.urlDecode(raw),
+      '表单解码' => bc.formDecode(raw),
+      'HTML 实体' => bc.htmlEntityDecode(raw),
+      'Base64' => bc.base64Decode(raw) ?? raw,
+      '全部' => bc.decodeAll(raw),
+      _ => raw,
+    };
+    final encoding = '${_resp['contentEncoding'] ?? ''}';
     return Container(
       constraints: const BoxConstraints(maxHeight: 340),
       decoration: const BoxDecoration(
@@ -917,7 +929,51 @@ class _RestPageState extends State<RestPage> {
                 const SizedBox(width: 10),
                 Text('${body.length} B',
                     style: const TextStyle(color: MolanTheme.textDim, fontSize: 12)),
+                if (encoding.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: MolanTheme.mint.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      '已解压 $encoding',
+                      style: const TextStyle(color: MolanTheme.mint, fontSize: 10),
+                    ),
+                  ),
+                ],
                 const Spacer(),
+                PopupMenuButton<String>(
+                  initialValue: _decode,
+                  color: MolanTheme.inkSoft,
+                  tooltip: '解码方式',
+                  onSelected: (v) => setState(() => _decode = v),
+                  itemBuilder: (_) => [
+                    for (final m in const ['原样', 'URL 解码', '表单解码', 'HTML 实体', 'Base64', '全部'])
+                      PopupMenuItem(
+                        value: m,
+                        child: Text(m,
+                            style: TextStyle(
+                              color: _decode == m ? MolanTheme.mint : MolanTheme.text,
+                              fontSize: 12,
+                            )),
+                      ),
+                  ],
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(_decode,
+                            style: TextStyle(
+                                color: _decode == '原样' ? MolanTheme.textDim : MolanTheme.mint,
+                                fontSize: 11)),
+                        const Icon(Icons.arrow_drop_down, size: 16, color: MolanTheme.textDim),
+                      ],
+                    ),
+                  ),
+                ),
                 IconButton(
                   onPressed: () => setState(() => _respTab = false),
                   icon: const Icon(Icons.close, size: 16, color: MolanTheme.textDim),

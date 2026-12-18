@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'body_codec.dart' as bc;
 import 'highlight.dart';
 import 'models.dart';
 import 'theme.dart';
@@ -22,6 +23,9 @@ class _SessionDetailState extends State<SessionDetail> {
   final _note = TextEditingController();
   List<RewriteRule> _rules = const [];
   String _noteStatus = '';
+  /// 请求体 / 响应体各自的解码方式
+  String _reqDecode = '原样';
+  String _respDecode = '原样';
 
   @override
   void initState() {
@@ -166,8 +170,10 @@ class _SessionDetailState extends State<SessionDetail> {
         );
       case '数据':
         return _split(
-          _bodyPane('请求体', r.requestBody, 'json'),
-          _bodyPane('响应体', r.responseBody, r.responseBody.mime.contains('json') ? 'json' : 'json'),
+          _bodyPane('请求体', r.requestBody, r.requestBody.mime.contains('json') ? 'json' : 'text',
+              decode: _reqDecode, onDecode: (v) => setState(() => _reqDecode = v)),
+          _bodyPane('响应体', r.responseBody, r.responseBody.mime.contains('json') ? 'json' : 'text',
+              decode: _respDecode, onDecode: (v) => setState(() => _respDecode = v)),
         );
       case 'Cookie':
         return _kvList(_cookiePairs(r.requestHeaders['cookie'] ?? r.requestHeaders['Cookie'] ?? ''));
@@ -343,17 +349,68 @@ class _SessionDetailState extends State<SessionDetail> {
         ),
       );
 
-  Widget _bodyPane(String title, CaptureBody body, String lang) {
-    final text = body.isBase64
+  Widget _bodyPane(String title, CaptureBody body, String lang,
+      {required String decode, required ValueChanged<String> onDecode}) {
+    final raw = body.isBase64
         ? (body.isImage ? '（图片 ${body.mime}，${body.size} B，base64 已省略）' : body.data)
         : body.data;
+    final text = switch (decode) {
+      'URL 解码' => bc.urlDecode(raw),
+      '表单解码' => bc.formDecode(raw),
+      'HTML 实体' => bc.htmlEntityDecode(raw),
+      'Base64' => bc.base64Decode(raw) ?? raw,
+      '全部' => bc.decodeAll(raw),
+      _ => raw,
+    };
+    final from = body.decodedFrom;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
           padding: const EdgeInsets.only(bottom: 6),
-          child: Text('$title · ${body.mime} · ${body.size} B${body.truncated ? ' · 已截断' : ''}',
-              style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
+          child: Row(
+            children: [
+              Flexible(
+                child: Text(
+                    '$title · ${body.mime} · ${body.size} B${body.truncated ? ' · 已截断' : ''}',
+                    style: const TextStyle(fontSize: 11, color: MolanTheme.textDim)),
+              ),
+              if (from != null && from.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Text('已解压 $from',
+                      style: const TextStyle(fontSize: 10, color: MolanTheme.mint)),
+                ),
+              const Spacer(),
+              PopupMenuButton<String>(
+                initialValue: decode,
+                color: MolanTheme.inkSoft,
+                tooltip: '解码方式',
+                onSelected: onDecode,
+                itemBuilder: (_) => [
+                  for (final m in const ['原样', 'URL 解码', '表单解码', 'HTML 实体', 'Base64', '全部'])
+                    PopupMenuItem(
+                      value: m,
+                      child: Text(m,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: decode == m ? MolanTheme.mint : MolanTheme.text,
+                          )),
+                    ),
+                ],
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(decode,
+                        style: TextStyle(
+                            fontSize: 10,
+                            color: decode == '原样' ? MolanTheme.textDim : MolanTheme.mint)),
+                    const Icon(Icons.arrow_drop_down, size: 14, color: MolanTheme.textDim),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
         Expanded(
           child: body.isEmpty

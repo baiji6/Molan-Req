@@ -6,6 +6,8 @@ class CaptureBody {
   final String encoding;
   final String data;
   final String mime;
+  /// 原始字节是哪种压缩（gzip / br / deflate），已经解压过了才有值
+  final String? decodedFrom;
 
   const CaptureBody({
     required this.size,
@@ -13,6 +15,7 @@ class CaptureBody {
     required this.encoding,
     required this.data,
     required this.mime,
+    this.decodedFrom,
   });
 
   bool get isBase64 => encoding == 'base64';
@@ -25,6 +28,7 @@ class CaptureBody {
         encoding: json['encoding'] as String? ?? 'utf8',
         data: json['data'] as String? ?? '',
         mime: json['mime'] as String? ?? '',
+        decodedFrom: json['decodedFrom'] as String? ?? json['decoded_from'] as String?,
       );
 }
 

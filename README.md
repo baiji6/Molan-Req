@@ -121,3 +121,19 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 ## 图标
 
 深墨底 `#0F1B2B` + 白色 M + 薄荷绿状态点，源文件与各尺寸见 `assets/icon/`，设计与接入说明见 `docs/icon.md`。
+
+### 响应体解码
+
+抓包记录和「发送」页看到的都是**解压后**的内容,原始压缩字节不变:
+
+| 编码 | 处理 |
+| --- | --- |
+| gzip / x-gzip | 自动解 |
+| deflate | 先按 zlib 解,不行再按裸流解 |
+| br | 自动解 |
+| 多层(如 `gzip, br`) | 按 `Content-Encoding` 倒序逐层解,上限 8 MiB 防压缩炸弹 |
+
+界面上还能再做一层「看的时候才做」的解码,不影响原始数据:`原样 / URL 解码 / 表单解码(+ 当空格)/ HTML 实体 / Base64 / 全部`。
+
+`POST /api/ca/import` 现在直接吃 PEM、`.crt`(裸 base64)、二进制 DER;只有证书没有私钥时会存成受信证书并明确告诉你「签不了叶证书」。
+`POST /api/ca/generate` 可以重新生成根 CA(`commonName` / `organization` / `days` / `rsaBits`),旧的那组自动备份到 `backup/<时间戳>/`。
