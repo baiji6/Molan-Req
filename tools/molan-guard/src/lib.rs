@@ -77,20 +77,44 @@ impl From<std::io::Error> for GuardError {
 
 /// 打包用的密钥材料。
 ///
-/// 种子是一串**故意拆开存**的常量，构建脚本还能用 `MOLAN_GUARD_SEED` 覆盖，
-/// 让每次发布的密钥都不同；派生过程是 4096 轮 SHA-256，逆推没意义。
+/// **诚实说明**：这是「提高逆向成本」，不是保密。密钥必须是确定值
+/// （打包端和运行端的 `libmolan_guard.so` 得算得出同一把），
+/// 所以它一定能被从二进制里抠出来；仓库里也不该出现真种子。
+///
+/// 取值优先级：
+/// 1. 运行期环境变量 `MOLAN_GUARD_SEED`（本地调试 / 换种子重打用）；
+/// 2. **编译期** `MOLAN_GUARD_SEED`（`option_env!` 烘焙进 `.so`，
+///    CI 里从仓库 Secret 注入，仓库本身只有 fallback 常量）；
+/// 3. 内置拼接常量（本地不带环境变量也能跑起来的兜底）。
+///
+/// 派生过程是 4096 轮 SHA-256，逆推种子没有意义。
 pub struct MolanKey([u8; 32]);
 
 const SEED_A: &str = "molan:guard:";
 const SEED_B: &str = "r3q-2026";
 const SEED_C: &str = ":so-pack";
 
+/// 编译期注入的种子（CI 从 `secrets.MOLAN_GUARD_SEED` 传进来）。
+/// 没设置就是 `None`，落到下面的兜底常量。
+const BAKED_SEED: Option<&str> = option_env!("MOLAN_GUARD_SEED");
+
 impl MolanKey {
-    /// 从环境变量取种子，没有就用内置拼接值。
+    /// 运行期优先，其次编译期烘焙值，最后兜底常量。
     pub fn from_env() -> Self {
         let seed = std::env::var("MOLAN_GUARD_SEED")
-            .unwrap_or_else(|_| format!("{SEED_A}{SEED_B}{SEED_C}"));
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| BAKED_SEED.filter(|s| !s.is_empty()).map(|s| s.to_string()))
+            .unwrap_or_else(|| format!("{SEED_A}{SEED_B}{SEED_C}"));
         Self::derive(seed.as_bytes())
+    }
+
+    /// 当前是否在用兜底常量（CI 里应该打一条警告，别以为打了专用种子）。
+    pub fn using_fallback_seed() -> bool {
+        std::env::var("MOLAN_GUARD_SEED")
+            .map(|s| s.is_empty())
+            .unwrap_or(true)
+            && BAKED_SEED.map(|s| s.is_empty()).unwrap_or(true)
     }
 
     pub fn derive(seed: &[u8]) -> Self {
@@ -242,31 +266,119 @@ pub fn check_env() -> i32 {
         }
     }
 
-    #[cfg(target_os = "android")]
-    {
-        let model = android_prop("ro.product.model");
-        let hw = android_prop("ro.hardware");
-        let fp = android_prop("ro.build.fingerprint");
-        let hay = format!("{model}{hw}{fp}").to_lowercase();
-        if hay.contains("sdk_gphone")
-            || hay.contains("goldfish")
-            || hay.contains("ranchu")
-            || hay.contains("emulator")
-            || hay.contains("vbox")
-        {
-            flags |= envcheck::EMULATOR;
-        }
+    if is_emulator() {
+        flags |= envcheck::EMULATOR;
     }
 
     flags
 }
 
+/// 已知的模拟器指纹（小写匹配）。
+const EMULATOR_HINTS: [&str; 12] = [
+    "sdk_gphone",
+    "goldfish",
+    "ranchu",
+    "emulator",
+    "vbox",
+    "genymotion",
+    "bluestacks",
+    "nox",
+    "qemu",
+    "virtualbox",
+    "microvirt",
+    "ttvm_hd",
+];
+
+/// 纯函数，方便测试：把 property / 文件路径拼起来判。
+pub fn looks_like_emulator(hay: &str) -> bool {
+    let hay = hay.to_lowercase();
+    EMULATOR_HINTS.iter().any(|h| hay.contains(h))
+}
+
+/// 模拟器判定：property 优先，读不到 property 时退回探文件。
+fn is_emulator() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let mut hay = String::new();
+        for name in [
+            "ro.product.model",
+            "ro.product.name",
+            "ro.product.device",
+            "ro.hardware",
+            "ro.build.fingerprint",
+            "ro.kernel.qemu",
+            "ro.boot.qemu",
+            "ro.secure",
+            "ro.debuggable",
+        ] {
+            hay.push_str(&android_prop(name));
+            hay.push('|');
+        }
+        if looks_like_emulator(&hay) {
+            return true;
+        }
+        // property 被改得很干净时，这些设备节点/库还在
+        const MARKERS: [&str; 6] = [
+            "/dev/qemu_pipe",
+            "/dev/socket/qemud",
+            "/system/bin/qemu-props",
+            "/system/lib/libc_malloc_debug_qemu.so",
+            "/system/lib64/libc_malloc_debug_qemu.so",
+            "/sys/qemu_trace",
+        ];
+        MARKERS.iter().any(|p| std::path::Path::new(p).exists())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        // 桌面上没「模拟器」这回事，别误报
+        false
+    }
+}
+
+/// 读 Android system property。
+///
+/// 以前这里直接 `let _ = name; String::new()`，于是 `hay` 恒为空、
+/// 判定永远不成立 —— 反模拟器形同虚设。现在真的去 `libc.so` 里
+/// `dlopen` + `dlsym("__system_property_get")`；符号拿不到就返回空串，
+/// 由 `is_emulator` 退回探文件。
 #[cfg(target_os = "android")]
 fn android_prop(name: &str) -> String {
-    // 直接读 property 需要 libc 的 __system_property_get，能用 jni 更省事，
-    // 这里退一步读 /system/build.prop（部分机型可读）。
-    let _ = name;
-    String::new()
+    use std::ffi::{CStr, CString};
+    use std::os::raw::{c_char, c_int, c_void};
+
+    type PropGet = unsafe extern "C" fn(*const c_char, *mut c_char) -> c_int;
+    extern "C" {
+        fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+    const RTLD_NOW: c_int = 2;
+    /// `PROP_VALUE_MAX`，Android 定义就是 92
+    const PROP_VALUE_MAX: usize = 92;
+
+    let (Ok(cname), Ok(libc), Ok(sym)) = (
+        CString::new(name),
+        CString::new("libc.so"),
+        CString::new("__system_property_get"),
+    ) else {
+        return String::new();
+    };
+    unsafe {
+        let h: *mut c_void = dlopen(libc.as_ptr(), RTLD_NOW);
+        if h.is_null() {
+            return String::new();
+        }
+        let p: *mut c_void = dlsym(h, sym.as_ptr());
+        if p.is_null() {
+            return String::new();
+        }
+        let get: PropGet = std::mem::transmute(p);
+        let mut buf = [0 as c_char; PROP_VALUE_MAX];
+        let n: c_int = get(cname.as_ptr(), buf.as_mut_ptr());
+        if n <= 0 {
+            return String::new();
+        }
+        CStr::from_ptr(buf.as_ptr()).to_string_lossy().to_string()
+    }
 }
 
 /// 把 `.pak` 解到 `out_path`，并设置 0700。返回 0 表示成功。
@@ -464,6 +576,37 @@ mod tests {
     fn 环境检查能跑通() {
         // 只要有结果就行（本机 CI 上通常是 0）
         let _ = check_env();
+    }
+
+    /// 反模拟器不能是空实现：以前 `android_prop` 恒回空串，
+    /// 判定永远不成立。这里锁住匹配逻辑本身。
+    #[test]
+    fn emulator_hints_are_matched() {
+        for hay in [
+            "sdk_gphone64_arm64",
+            "Android SDK built for x86 goldfish",
+            "ranchu",
+            "EMULATOR",
+            "Genymotion",
+            "QEMU Virtual CPU",
+            "vbox86p",
+        ] {
+            assert!(looks_like_emulator(hay), "应判为模拟器: {hay}");
+        }
+        for hay in ["Pixel 7", "V2313A", "vivo", "Redmi Note 12", ""] {
+            assert!(!looks_like_emulator(hay), "不应误报: {hay}");
+        }
+    }
+
+    /// 种子来源要能说清：带了环境变量就不算兜底。
+    #[test]
+    fn seed_source_is_detectable() {
+        // 测试进程里通常没有 MOLAN_GUARD_SEED
+        if std::env::var_os("MOLAN_GUARD_SEED").is_none() {
+            assert!(MolanKey::using_fallback_seed() || BAKED_SEED.is_some());
+        }
+        // 无论如何派生出来的密钥都是 32 字节
+        assert_eq!(MolanKey::from_env().0.len(), 32);
     }
 
     #[test]

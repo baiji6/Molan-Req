@@ -115,11 +115,86 @@ mod tests {
         assert_eq!(entries[0]["request"]["postData"]["text"], "{\"a\":1}");
         assert_eq!(entries[0]["response"]["status"], 200);
     }
+
+    fn har_with_response_body(body: &str) -> String {
+        serde_json::json!({
+            "log": { "version": "1.2", "entries": [{
+                "startedDateTime": "2026-12-18T07:00:00Z",
+                "time": 3.0,
+                "request": {
+                    "method": "GET",
+                    "url": "https://a.b/c",
+                    "httpVersion": "HTTP/1.1",
+                    "headers": [],
+                    "postData": { "mimeType": "text/plain", "text": "req" }
+                },
+                "response": {
+                    "status": 200,
+                    "statusText": "OK",
+                    "httpVersion": "HTTP/1.1",
+                    "headers": [],
+                    "content": { "mimeType": "text/plain", "size": 0, "text": body }
+                }
+            }]}
+        })
+        .to_string()
+    }
+
+    /// 导入的 body 要按 keep 截断，别把整个 HAR 常驻内存。
+    #[test]
+    fn har_import_truncates_body_to_keep() {
+        let text = har_with_response_body(&"x".repeat(1000));
+        let recs = import_with(&text, 128).unwrap();
+        assert_eq!(recs.len(), 1);
+        assert!(recs[0].response_body.truncated, "应标记为已截断");
+        assert_eq!(recs[0].response_body.size, 1000);
+        assert!(recs[0].response_body.data.len() <= 128);
+    }
+
+    /// base64 的 content 也要截，且同样打截断标记。
+    #[test]
+    fn har_import_truncates_base64_body() {
+        let text = serde_json::json!({
+            "log": { "version": "1.2", "entries": [{
+                "startedDateTime": "2026-12-18T07:00:00Z",
+                "time": 1.0,
+                "request": { "method": "GET", "url": "https://a.b/c", "headers": [] },
+                "response": {
+                    "status": 200,
+                    "headers": [],
+                    "content": { "mimeType": "application/octet-stream", "encoding": "base64", "text": "A".repeat(500) }
+                }
+            }]}
+        })
+        .to_string();
+        let recs = import_with(&text, 64).unwrap();
+        assert!(recs[0].response_body.truncated);
+        assert_eq!(recs[0].response_body.size, 500);
+        assert_eq!(recs[0].response_body.data.len(), 64);
+    }
+
+    /// 不传上限时用默认值，别退化成 usize::MAX。
+    #[test]
+    fn har_import_default_keep_is_bounded() {
+        let text = har_with_response_body(&"y".repeat(IMPORT_BODY_KEEP + 10));
+        let recs = import(&text).unwrap();
+        assert!(recs[0].response_body.truncated);
+        assert_eq!(recs[0].response_body.data.len(), IMPORT_BODY_KEEP);
+    }
 }
 
 /// 导入外部 HAR（Reqable / Chrome / Charles 导出的都能吃），转成本地记录。
 /// 只保留内容，不重放；用于离线查看别人的抓包。
+/// 导入时单条 body 的上限，和实时抓包的 `--body-keep` 默认值一致。
+/// 以前用 `usize::MAX`，一个 500 MB 的 HAR 会把整个文件常驻内存。
+pub const IMPORT_BODY_KEEP: usize = 262_144;
+
 pub fn import(text: &str) -> anyhow::Result<Vec<Record>> {
+    import_with(text, IMPORT_BODY_KEEP)
+}
+
+/// 指定上限的版本，方便测试和「我想全量导入」的调用方。
+pub fn import_with(text: &str, keep: usize) -> anyhow::Result<Vec<Record>> {
     use crate::record::describe_body;
 
     let v: serde_json::Value = serde_json::from_str(text).context("HAR JSON 解析失败")?;
@@ -173,16 +248,22 @@ pub fn import(text: &str) -> anyhow::Result<Vec<Record>> {
         let resp_ct = get_str(&resp, &["content", "mimeType"]);
         let resp_enc = get_str(&resp, &["content", "encoding"]);
         let resp_body = if resp_enc.eq_ignore_ascii_case("base64") {
+            // base64 也要按 keep 截：先按原文长度算，再折算成截断点
+            let truncated = resp_text.len() > keep;
             Body {
                 size: resp_text.len(),
-                truncated: false,
+                truncated,
                 encoding: "base64".into(),
-                data: resp_text,
+                data: if truncated {
+                    resp_text.chars().take(keep).collect()
+                } else {
+                    resp_text
+                },
                 mime: resp_ct,
                 decoded_from: None,
             }
         } else {
-            describe_body(resp_text.as_bytes(), &resp_ct, usize::MAX)
+            describe_body(resp_text.as_bytes(), &resp_ct, keep)
         };
         out.push(Record {
             id: 0,
@@ -201,7 +282,7 @@ pub fn import(text: &str) -> anyhow::Result<Vec<Record>> {
             reason: get_str(&resp, &["statusText"]),
             request_headers: headers(req.get("headers")),
             response_headers: headers(resp.get("headers")),
-            request_body: describe_body(req_text.as_bytes(), &req_ct, usize::MAX),
+            request_body: describe_body(req_text.as_bytes(), &req_ct, keep),
             response_body: resp_body,
             started_at: get_str(e, &["startedDateTime"]),
             duration_ms: e.get("time").and_then(|t| t.as_f64()).unwrap_or(0.0),

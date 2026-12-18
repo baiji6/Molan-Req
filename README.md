@@ -1,7 +1,7 @@
 # Molan-Req（墨澜）
 
 用 **Flutter + Rust** 复刻 [Reqable](https://github.com/reqable/reqable-app) 的抓包调试工作台。
-当前版本 **0.9.2**，界面按平台分两套：电脑版五段式工作台，手机版底部四页签。
+当前版本 **0.9.3**，界面按平台分两套：电脑版五段式工作台，手机版底部四页签。
 0.9.0 起核心 so **不再明文进包**，改由自研加固层加密加载（见 `docs/hardening.md`）。
 
 - **Rust 核心** `core/`：MITM 代理。自签根 CA、按 SNI 现场签叶证书、HTTP/1.1 与 HTTPS 拦截、重写/Mock/拦截规则、断点暂停与改包、WebSocket 透传、结构化记录、HAR 1.2 导出、本地控制接口。
@@ -114,7 +114,7 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 仓库：https://github.com/baiji6/Molan-Req 。`.github/workflows/build.yml` 现在**只出安卓包**：
 `cargo test`（核心 + 加固）→ `flutter analyze` + `flutter test` → 交叉编译双 ABI 核心并加密 → 按 ABI 分别 `flutter build apk`（R8 + `--obfuscate` + `--split-debug-info`）→ 签名 → 打 `v*` tag 时发 Release。
 
-产物：`molan-req-arm64-v8a-0.9.2.apk`、`molan-req-armeabi-v7a-0.9.2.apk`。
+产物：`molan-req-arm64-v8a-0.9.3.apk`、`molan-req-armeabi-v7a-0.9.3.apk`。
 
 签名密钥不在仓库里，放在 Actions Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。
 
@@ -165,3 +165,26 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 - 单测从 41 涨到 **49 条全绿**（新增 `sync_content_length`、`parse_rsa_bits` 边界用例）。
 
 > 加固强度仍需说明：这是**能真实跑起来的实现**，不等于商用量产加固。字符串加密、控制流混淆、DEX 虚拟化在界面上标「复刻中」。
+
+## 0.9.3 变更
+
+上一份复核报告剩下的高危 / 中危 / 低危全部清完。
+
+**高危**
+
+- **chunked 分块大小先校验再分配**：以前直接 `vec![0u8; size]`，一个 `7FFFFFFFFFFFFFFF` 就能把进程打到 OOM；现在先卡 `size > MAX_BODY` 和「已收 + 本块 > MAX_BODY」，长度行本身也限 128 字节，非十六进制直接报错（N7）。
+- **控制接口不再给浏览器开门**：去掉所有通配 `Access-Control-Allow-Origin: *`；带 `Origin` 的请求一律 **403**（Dart / curl 不发这个头，浏览器一定发）；`OPTIONS` 回 204 但不下发放行头。根 CA 私钥导出额外要求 `?confirm=1` 或 `X-Molan-Confirm: 1`，界面侧先弹一次「导出私钥？」确认框。
+
+**中危**
+
+- **HTTP 行读取有上限**：请求行和每个 header 行都卡 8 KB，累计卡 256 KB，超了回 431（N8）。
+- **上游读写有整体超时**：连接、TLS、写、读整包 120 秒上限，上游「只连不发」不会再永久挂住调用方（N9）。
+- **加固种子支持构建期注入**：`MOLAN_GUARD_SEED` 走「运行期 → 编译期 `option_env!` → 兜底常量」三级；CI 从仓库 Secret 注入并打印用了哪一级。**说明**：密钥必须两端一致，所以它一定能从 `.so` 里抠出来，定位是「提高逆向成本」，不是保密。
+- **反模拟器真的生效了**：以前 `android_prop()` 是 `let _ = name; String::new()`，判定恒不成立。现在 `dlopen("libc.so")` + `dlsym("__system_property_get")` 读 `ro.product.*` / `ro.hardware` / `ro.build.fingerprint` / `ro.kernel.qemu`，再退探 `/dev/qemu_pipe`、`/dev/socket/qemud`、`qemu-props` 等节点。
+
+**低危**
+
+- **叶证书缓存封顶 512 条 + LRU 淘汰**：长时间抓包撞大量域名不再稳定涨内存。
+- **HAR 导入 body 按 `IMPORT_BODY_KEEP`（256 KB）截断**，base64 的 `content.text` 同样截断并打 `truncated` 标记，与实时抓包的 `--body-keep` 行为一致。
+
+**测试**：核心 **58 条**（+9）、加固 **27 条**（+1）全绿；新增 chunked 越界、请求行超限、HAR 截断、叶证书 LRU、模拟器指纹、种子来源等用例。

@@ -8,6 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::ca::Ca;
+use crate::http1;
 use crate::har;
 use crate::record::Store;
 use crate::replay;
@@ -33,19 +34,52 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
     if reader.read_line(&mut line).await? == 0 {
         return Ok(());
     }
+    // 控制接口在 127.0.0.1 上，但本机任何 App 都能连；一条超长请求行
+    // 足以把内存吃穿，所以首行和每行 header 都得先卡长度
+    if line.len() > http1::MAX_LINE {
+        return send_json(
+            reader.into_inner(),
+            431,
+            serde_json::json!({ "ok": false, "error": format!("请求行超过 {} 字节", http1::MAX_LINE) }),
+        )
+        .await;
+    }
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("/").to_string();
     // 读请求头，顺手记下 Content-Length，POST 的 body 要读掉
     let mut content_length = 0usize;
+    let mut head_bytes = 0usize;
+    // 浏览器发起的跨源请求一定带 Origin，而 Dart / curl 不会。
+    // 控制接口没有鉴权，只要拦住浏览器就等于堵掉「恶意网页拿根 CA 私钥」这条路。
+    let mut browser_origin: Option<String> = None;
+    let mut confirmed = false;
     loop {
         let mut h = String::new();
-        if reader.read_line(&mut h).await? == 0 || h.trim().is_empty() {
+        let n = reader.read_line(&mut h).await?;
+        if n == 0 || h.trim().is_empty() {
             break;
         }
+        head_bytes += n;
+        if n > http1::MAX_LINE || head_bytes > http1::MAX_HEAD {
+            return send_json(
+                reader.into_inner(),
+                431,
+                serde_json::json!({
+                    "ok": false,
+                    "error": format!("请求头超过上限（单行 {n} / 合计 {head_bytes} 字节）"),
+                }),
+            )
+            .await;
+        }
         if let Some((k, v)) = h.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
+            let (k, v) = (k.trim(), v.trim());
+            if k.eq_ignore_ascii_case("content-length") {
                 content_length = v.trim().parse().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("origin") {
+                browser_origin = Some(v.to_string());
+            } else if k.eq_ignore_ascii_case("x-molan-confirm") {
+                confirmed = v == "1" || v.eq_ignore_ascii_case("true");
             }
         }
     }
@@ -80,18 +114,31 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
             .map(|(_, v)| v.to_string())
     };
 
-    // CORS 预检：浏览器直连控制接口时先发 OPTIONS，回 404 会把它挡在门外
+    // 预检回 204 但不带 `Access-Control-Allow-Origin`：
+    // 浏览器拿不到放行头就够不成跨源读取，别再用 `*` 把根 CA 私钥递出去。
     if method == "OPTIONS" {
         let mut sock = reader.into_inner();
         sock.write_all(
-            b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n\
-              Access-Control-Allow-Methods: GET,POST,OPTIONS\r\n\
-              Access-Control-Allow-Headers: Content-Type,Authorization\r\n\
-              Access-Control-Max-Age: 600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 204 No Content\r\nVary: Origin\r\n\
+              X-Content-Type-Options: nosniff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         )
         .await?;
         sock.flush().await?;
         return Ok(());
+    }
+
+    // 带 Origin 的一律拒绝：这个接口只给本机的 Dart / curl 用，
+    // 任何网页都不该能通过它读记录、导私钥、恢复备份。
+    if let Some(origin) = browser_origin {
+        return send_json(
+            reader.into_inner(),
+            403,
+            serde_json::json!({
+                "ok": false,
+                "error": format!("控制接口不接受浏览器跨源请求（Origin: {origin}）"),
+            }),
+        )
+        .await;
     }
 
     let (status, ctype, body) = match (method.as_str(), path.as_str()) {
@@ -489,7 +536,24 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
             }
         }
         ("GET", "/api/ca.pem") => (200, "application/x-pem-file", ca.cert_pem()),
-        ("GET", "/api/ca/export") => (200, "application/x-pem-file", format!("{}{}", ca.cert_pem(), ca.key_pem())),
+        // 这个响应里带着根 CA 私钥：能拿到它就等于能伪造任意 HTTPS 站点。
+        // 必须显式二次确认（`?confirm=1` 或 `X-Molan-Confirm: 1`），
+        // 免得某个只知道端口的本机进程顺手把它捞走。
+        ("GET", "/api/ca/export") => {
+            if !confirmed && param("confirm").as_deref() != Some("1") {
+                return send_json(
+                    reader.into_inner(),
+                    409,
+                    serde_json::json!({
+                        "ok": false,
+                        "error": "导出包含根 CA 私钥，请带 ?confirm=1 二次确认",
+                        "fingerprint": crate::ca::sha256_fingerprint(&ca.cert_pem()),
+                    }),
+                )
+                .await;
+            }
+            (200, "application/x-pem-file", format!("{}{}", ca.cert_pem(), ca.key_pem()))
+        }
         ("GET", "/api/ca/info") => (
             200,
             "application/json",
@@ -712,7 +776,7 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
     };
 
     let head = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET,POST,OPTIONS\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         reason_phrase(status),
         body.as_bytes().len()
     );
@@ -728,7 +792,7 @@ async fn send_json(sock: TcpStream, status: u16, value: serde_json::Value) -> Re
     let body = value.to_string();
     let head = format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-         Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+         X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         reason_phrase(status),
         body.len()
     );

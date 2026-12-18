@@ -873,7 +873,7 @@ class _RestPageState extends State<RestPage> {
             padding: const EdgeInsets.only(top: 8),
             child: Text(
               '发送时会自动带上 ${_contentTypeHeader.split(':').first}，不用手填；'
-              '${_body.length} 字符',
+              '${_body.text.length} 字符',
               style: const TextStyle(fontSize: 11, color: MolanTheme.textDim),
             ),
           ),

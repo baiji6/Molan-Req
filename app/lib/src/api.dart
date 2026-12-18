@@ -110,7 +110,10 @@ extension CoreApiExtra on CoreApi {
       });
 
   /// 证书 + 私钥的 PEM 全文，用来「另存为」到手机里。
-  Future<String> caExportText() => _read('GET', '/api/ca/export');
+  /// 导出「证书 + 私钥」PEM。
+  /// 核心侧要求二次确认（`?confirm=1`），所以这里必须带上；
+  /// 界面上调用前应该先弹一个确认框。
+  Future<String> caExportText() => _read('GET', '/api/ca/export?confirm=1');
 
   /// 全量备份（记录 + 规则 + 集合 + 环境变量 + 偏好）的 JSON 文本。
   Future<String> backupJson() => _read('GET', '/api/backup');

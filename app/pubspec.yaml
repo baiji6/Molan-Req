@@ -1,7 +1,7 @@
 name: rea_cross
 description: "rea-cross：Flutter 抓包客户端（配合 Rust 核心的 MITM 代理）"
 publish_to: "none"
-version: 0.9.2+9
+version: 0.9.3+10
 
 environment:
   sdk: ">=3.6.0 <4.0.0"

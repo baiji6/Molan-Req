@@ -32,6 +32,10 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 开机后按用户开关恢复监听（默认关，设置里打开） -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 电池优化白名单：不进白名单息屏后抓包服务会被系统掐掉 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 读 Wi-Fi 代理配置（看当前系统代理指到哪，方便提示用户改） -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
 
     <application
         android:label="墨澜 Molan-Req"
@@ -62,6 +66,16 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />
             <data android:mimeType="text/plain" />
+        </intent>
+        <!-- Android 11+ 的包可见性：不声明的话「装进系统信任库」
+             拉不起系统证书安装器（resolveActivity 直接返回 null） -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/x-x509-ca-cert" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/x-pem-file" />
         </intent>
     </queries>
 </manifest>

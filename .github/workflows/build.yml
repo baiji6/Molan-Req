@@ -67,6 +67,18 @@ jobs:
           VER=$(sed -n 's/^version: *//p' app/pubspec.yaml | sed 's/+.*//')
           echo "VER=$VER" >> "$GITHUB_ENV"
           echo "本次版本 $VER"
+      - name: 注入加固种子（有 Secret 才用）
+        env:
+          SEED: ${{ secrets.MOLAN_GUARD_SEED }}
+        run: |
+          # 打包端（molan-guard CLI）和运行端（libmolan_guard.so）必须算出同一把密钥，
+          # 所以整 job 共用这一个环境变量；没有 Secret 就落到仓库兜底常量。
+          if [ -n "$SEED" ]; then
+            echo "MOLAN_GUARD_SEED=$SEED" >> "$GITHUB_ENV"
+            echo "已从 Secrets 注入加固种子"
+          else
+            echo "::warning::没有配置 MOLAN_GUARD_SEED，使用仓库兜底种子（此时加固只等于「提高逆向成本」）"
+          fi
       - name: 生成 Android 工程
         run: |
           set -e

@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io' show Platform;
-import 'dart:typed_data';
 
+// Uint8List 由 services.dart 一起导出，别重复 import
 import 'package:flutter/services.dart';
 
 /// 与 Android 原生层的小通道：拿私有目录、申请权限、跳系统设置。
@@ -91,6 +91,8 @@ class NativeHost {
         return '震动（抓包告警）';
       case 'android.permission.RECEIVE_BOOT_COMPLETED':
         return '开机自启（按开关恢复监听）';
+      case 'special.BATTERY':
+        return '电池优化白名单（息屏后不被杀）';
       default:
         return key.split('.').last;
     }
@@ -106,6 +108,18 @@ class NativeHost {
       return const {};
     } on MissingPluginException {
       return const {};
+    }
+  }
+
+  /// 申请电池优化白名单。系统页面关掉后回到应用，`permissionState()` 会刷新。
+  static Future<bool> requestIgnoreBattery() async {
+    if (!isMobile) return false;
+    try {
+      return await _ch.invokeMethod<bool>('requestIgnoreBattery') ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 

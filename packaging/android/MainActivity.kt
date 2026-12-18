@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -89,6 +90,25 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                         result.success(permissionState())
+                    }
+                    "requestIgnoreBattery" -> {
+                        // 抓包前台服务要活到用户手动停，进白名单是唯一稳的办法。
+                        // 有些 ROM 会直接不放行，所以要 catch 住并回 false。
+                        var ok = false
+                        if (Build.VERSION.SDK_INT >= 23) {
+                            try {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        Uri.parse("package:$packageName")
+                                    )
+                                )
+                                ok = true
+                            } catch (e: Exception) {
+                                ok = false
+                            }
+                        }
+                        result.success(ok)
                     }
                     "openAppSettings" -> {
                         startActivity(
@@ -206,7 +226,17 @@ class MainActivity : FlutterActivity() {
         // 悬浮窗：常驻抓包状态球用得上，同属特殊权限
         out["special.OVERLAY"] =
             Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)
+        // 电池优化白名单：不进白名单的话，息屏几分钟系统就把抓包前台服务掐了，
+        // 表现是「合上屏再打开就没流量了」
+        out["special.BATTERY"] = isIgnoringBatteryOptimizations()
         return out
+    }
+
+    /** 系统是否已经放过本应用（不再限制后台）。 */
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < 23) return true
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return false
+        return pm.isIgnoringBatteryOptimizations(packageName)
     }
 
     private fun requestAll(result: MethodChannel.Result) {

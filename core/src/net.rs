@@ -54,7 +54,23 @@ fn split_url(url: &str) -> Result<(String, String, String, u16)> {
     Ok((scheme.to_string(), host, path, port))
 }
 
+/// 整个请求（连接 + 握手 + 写完 + 读完）的总上限。
+/// 只卡 `connect` 和单次 `read` 是不够的：上游慢慢吐字节、
+/// 或者干脆不发 body 也不关连接，都能把调用方永久挂住。
+pub const OVERALL_TIMEOUT: Duration = Duration::from_secs(120);
+
 pub async fn request(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<Response> {
+    tokio::time::timeout(OVERALL_TIMEOUT, request_inner(method, url, headers, body))
+        .await
+        .map_err(|_| anyhow!("请求 {url} 超过 {} 秒未完成，已放弃", OVERALL_TIMEOUT.as_secs()))?
+}
+
+async fn request_inner(
     method: &str,
     url: &str,
     headers: &[(String, String)],

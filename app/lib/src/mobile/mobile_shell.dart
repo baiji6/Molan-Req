@@ -70,6 +70,16 @@ class _MobileShellState extends State<MobileShell> {
       }
     }
 
+    // 电池优化白名单：不关的话息屏几分钟系统就把抓包前台服务掐了，
+    // 用户只会看到「合上屏再打开就没流量」。同样是特殊权限，只能跳系统页。
+    if (perms['special.BATTERY'] == false && !_askedBattery) {
+      _askedBattery = true;
+      final go = await _askBattery();
+      if (go == true && mounted) {
+        await NativeHost.requestIgnoreBattery();
+      }
+    }
+
     final ok = await CoreBridge.ensureStarted();
     if (!mounted) return;
     setState(() {
@@ -80,6 +90,7 @@ class _MobileShellState extends State<MobileShell> {
   }
 
   bool _askedAllFiles = false;
+  bool _askedBattery = false;
 
   /// 首次启动时问一次「要不要给所有文件访问」，给了理由再跳系统页。
   Future<bool?> _askAllFiles() async {
@@ -102,6 +113,33 @@ class _MobileShellState extends State<MobileShell> {
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
             child: const Text('去开启', style: TextStyle(color: MolanTheme.mint)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 首次启动问一次「要不要关掉电池优化」。
+  Future<bool?> _askBattery() async {
+    if (!mounted) return null;
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MolanTheme.inkSoft,
+        title: const Text('关掉电池优化？', style: TextStyle(fontSize: 15)),
+        content: const Text(
+          '抓包是靠前台服务常驻的：进了电池优化白名单，息屏后系统才不会把核心杀掉。\n'
+          '不给也能用，只是合上屏几分钟再打开就要重新连一次核心。',
+          style: TextStyle(fontSize: 12, color: MolanTheme.textDim),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('以后再说', style: TextStyle(color: MolanTheme.textDim)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('去关闭', style: TextStyle(color: MolanTheme.mint)),
           ),
         ],
       ),
@@ -399,6 +437,15 @@ class _MobileShellState extends State<MobileShell> {
                     child: const Text('开启所有文件访问',
                         style: TextStyle(fontSize: 12, color: MolanTheme.mint)),
                   ),
+                if (data['special.BATTERY'] == false)
+                  TextButton(
+                    onPressed: () async {
+                      await NativeHost.requestIgnoreBattery();
+                      if (mounted) setState(() {});
+                    },
+                    child: const Text('关闭电池优化',
+                        style: TextStyle(fontSize: 12, color: MolanTheme.mint)),
+                  ),
               ],
             ),
           ],
@@ -530,8 +577,35 @@ class _CertPageState extends State<_CertPage> {
     }
   }
 
+  /// 私钥导出的二次确认。
+  Future<bool> _confirmPrivateKey() async {
+    if (!mounted) return false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MolanTheme.inkSoft,
+        title: const Text('导出根 CA 私钥？', style: TextStyle(fontSize: 15)),
+        content: const Text(
+          '导出的 PEM 里包含私钥。任何拿到这个文件的人都能伪造任意 HTTPS 站点，'
+          '装到别的设备上就等于把中间人能力交出去。\n\n'
+          '只在换机迁移时导出，用完记得删掉。',
+          style: TextStyle(fontSize: 12, color: MolanTheme.textDim),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('算了')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认导出', style: TextStyle(color: MolanTheme.danger)),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
   /// 导出「证书 + 私钥」到手机里（自己选目录）。
   Future<void> _export() async {
+    if (!await _confirmPrivateKey()) return;
     setState(() => _busy = true);
     try {
       final pem = await widget.api.caExportText();

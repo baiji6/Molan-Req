@@ -288,8 +288,36 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  /// 私钥导出的二次确认。
+  Future<bool> _confirmPrivateKey() async {
+    if (!mounted) return false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MolanTheme.inkSoft,
+        title: const Text('导出根 CA 私钥？', style: TextStyle(fontSize: 15)),
+        content: const Text(
+          '导出的 PEM 里包含私钥。任何拿到这个文件的人都能伪造任意 HTTPS 站点，'
+          '装到别的设备上就等于把中间人能力交出去。\n\n'
+          '只在换机迁移时导出，用完记得删掉。',
+          style: TextStyle(fontSize: 12, color: MolanTheme.textDim),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('算了')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认导出', style: TextStyle(color: MolanTheme.danger)),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
   /// 导出「证书 + 私钥」PEM 到手机里。
   Future<void> _exportCa() async {
+    // 私钥一旦落到别人手里就能伪造任意 HTTPS 站点，先问一句再导
+    if (!await _confirmPrivateKey()) return;
     setState(() => _busy = true);
     try {
       final pem = await _api.caExportText();

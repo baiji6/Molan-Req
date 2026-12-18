@@ -36,9 +36,59 @@ struct Inner {
     key: KeyPair,
 }
 
+/// 叶证书缓存上限。长时间抓包会撞上大量不一样的主机名
+/// （广告域名、CDN 分片），不封顶就是稳定的内存增长。
+const LEAF_CACHE_MAX: usize = 512;
+
+/// 带顺序记录的 LRU：`order` 存访问先后，超过上限时从最老的开始淘汰。
+struct LeafCache {
+    map: HashMap<String, Arc<CertifiedKey>>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl LeafCache {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn get(&mut self, host: &str) -> Option<Arc<CertifiedKey>> {
+        let hit = self.map.get(host).cloned();
+        if hit.is_some() {
+            // 提到队尾 = 最近用过
+            self.order.retain(|k| k != host);
+            self.order.push_back(host.to_string());
+        }
+        hit
+    }
+
+    fn insert(&mut self, host: String, ck: Arc<CertifiedKey>) {
+        if self.map.insert(host.clone(), ck).is_none() {
+            self.order.push_back(host);
+        }
+        while self.order.len() > LEAF_CACHE_MAX {
+            if let Some(old) = self.order.pop_front() {
+                // 队首可能和队尾重复（get 时被 retain 过），pop 掉的就是真正最老的
+                self.map.remove(&old);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+
 pub struct Ca {
     inner: Mutex<Inner>,
-    cache: Mutex<HashMap<String, Arc<CertifiedKey>>>,
+    cache: Mutex<LeafCache>,
     dir: PathBuf,
 }
 
@@ -71,7 +121,7 @@ impl Ca {
         };
         Ok(Ca {
             inner: Mutex::new(inner),
-            cache: Default::default(),
+            cache: Mutex::new(LeafCache::new()),
             dir: dir.to_path_buf(),
         })
     }
@@ -244,7 +294,7 @@ impl Ca {
     /// 取（或签发）某域名的叶证书，结果按域名缓存。
     pub fn leaf_for(&self, host: &str) -> Result<Arc<CertifiedKey>> {
         if let Some(hit) = self.cache.lock().unwrap().get(host) {
-            return Ok(hit.clone());
+            return Ok(hit);
         }
         let mut params = CertificateParams::default();
         let mut dn = rcgen::DistinguishedName::new();
@@ -277,10 +327,7 @@ impl Ca {
         let ck = CertifiedKey::from_der(chain, key_der, &rustls::crypto::ring::default_provider())
             .context("构建叶证书失败")?;
         let ck = Arc::new(ck);
-        self.cache
-            .lock()
-            .unwrap()
-            .insert(host.to_string(), ck.clone());
+        self.cache.lock().unwrap().insert(host.to_string(), ck.clone());
         Ok(ck)
     }
 }
@@ -455,6 +502,30 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("PRIVATE KEY"), "{err}");
         assert_eq!(ca.cert_pem(), before, "导入失败不能动现有 CA");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 叶证书缓存必须封顶：抓包时域名是攻击者/广告主可控的，
+    /// 不淘汰就是稳定的内存增长（低危但确实是泄漏）。
+    #[test]
+    fn leaf_cache_is_bounded() {
+        let dir = tmp("ca-leaf-lru");
+        let ca = Ca::load_or_create(&dir).unwrap();
+        // 直接往缓存里塞，别真签 1536 张证书（rcgen 每次都要生成密钥，慢）
+        let fake = ca.leaf_for("seed.example.com").expect("签叶证书失败");
+        for i in 0..(LEAF_CACHE_MAX * 3) {
+            ca.cache
+                .lock()
+                .unwrap()
+                .insert(format!("h{i}.example.com"), fake.clone());
+        }
+        let mut c = ca.cache.lock().unwrap();
+        assert_eq!(c.len(), LEAF_CACHE_MAX, "缓存必须停在 {LEAF_CACHE_MAX}");
+        // 最老的应该被淘汰，最新的还在（get 会把命中的提到队尾）
+        assert!(c.get("h0.example.com").is_none(), "最老的应被淘汰");
+        assert!(c
+            .get(&format!("h{}.example.com", LEAF_CACHE_MAX * 3 - 1))
+            .is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
