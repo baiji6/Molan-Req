@@ -61,6 +61,12 @@ jobs:
         with:
           # 只要这两个 ABI，x86_64 不再编
           targets: aarch64-linux-android,armv7-linux-androideabi
+      - name: 读出当前版本号
+        run: |
+          set -e
+          VER=$(sed -n 's/^version: *//p' app/pubspec.yaml | sed 's/+.*//')
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "本次版本 $VER"
       - name: 生成 Android 工程
         run: |
           set -e
@@ -97,14 +103,14 @@ jobs:
             [ "$ok" = "1" ] || exit 1
             # Flutter 输出固定叫 app-release.apk，按 ABI 改名归档
             cp build/app/outputs/flutter-apk/app-release.apk \
-               "build/app/outputs/flutter-apk/molan-req-$abi-0.9.0.apk"
-            ls -l "build/app/outputs/flutter-apk/molan-req-$abi-0.9.0.apk"
+               "build/app/outputs/flutter-apk/molan-req-$abi-$VER.apk"
+            ls -l "build/app/outputs/flutter-apk/molan-req-$abi-$VER.apk"
           done
       - name: 确认加固生效（只有密文 + 加载器，没有裸 so）
         run: |
           set -e
           for abi in $ABI_LIST; do
-            APK="app/build/app/outputs/flutter-apk/molan-req-$abi-0.9.0.apk"
+            APK="app/build/app/outputs/flutter-apk/molan-req-$abi-$VER.apk"
             [ -f "$APK" ] || { echo "::error::缺少 $APK"; exit 1; }
             echo "--- $abi"
             unzip -l "$APK" | grep -E 'molan_core-.*\.pak|libmolan_guard\.so' || {
@@ -130,16 +136,42 @@ jobs:
             exit 0
           fi
           printf '%s' "$KEYSTORE_B64" | base64 -d > /tmp/ks.jks
+          GUARD=/tmp/molan-guard
+          cp "$GITHUB_WORKSPACE/tools/molan-guard/target/release/molan-guard" "$GUARD"
           for abi in $ABI_LIST; do
-            SRC="molan-req-$abi-0.9.0.apk"
+            SRC="molan-req-$abi-$VER.apk"
             [ -f "$SRC" ] || { echo "::error::缺少 $SRC"; exit 1; }
-            "$BT/zipalign" -f 4 "$SRC" "/tmp/aligned-$abi.apk"
+            # 自家后处理：存储态条目 4 KiB 对齐、清 v1 旧签名、
+            # 去调试/元数据垃圾、时间戳统一 —— 条目字节原样搬运
+            "$GUARD" apk protect --in "$SRC" --out "/tmp/stripped-$abi.apk" --date 2026-01-01
+            unzip -t "/tmp/stripped-$abi.apk" > /dev/null || {
+              echo "::error::$abi 后处理损坏了 zip"; exit 1; }
             "$BT/apksigner" sign --ks /tmp/ks.jks --ks-key-alias "$KEY_ALIAS" \
               --ks-pass env:STORE_PASS --key-pass env:STORE_PASS \
-              --out "/tmp/signed-$abi.apk" "/tmp/aligned-$abi.apk"
+              --out "/tmp/signed-$abi.apk" "/tmp/stripped-$abi.apk"
             mv "/tmp/signed-$abi.apk" "$SRC"
             "$BT/apksigner" verify --print-certs "$SRC" | head -3
             ls -l "$SRC"
+          done
+      - name: 核对签名指纹 + 打印证书（自研看签名工具）
+        run: |
+          set -e
+          cd app/build/app/outputs/flutter-apk
+          EXPECT=7af7b3507de202d830d6d3f5f5b37c94fe28ba5bae345caa68e18c8d72495378
+          GUARD="$GITHUB_WORKSPACE/tools/molan-guard/target/release/molan-guard"
+          for abi in $ABI_LIST; do
+            F="molan-req-$abi-$VER.apk"
+            [ -f "$F" ] || continue
+            echo "--- $abi"
+            "$GUARD" apk sig --in "$F" | tee -a "$GITHUB_STEP_SUMMARY" || true
+            GOT=$("$GUARD" apk sig --in "$F" | sed -n 's/.*SHA-256 \([0-9a-f]\{64\}\).*/\1/p' | head -1)
+            if [ -z "$GOT" ]; then
+              echo "::warning::$abi 没读到签名证书（大概没配 keystore）"
+            elif [ "$GOT" != "$EXPECT" ]; then
+              echo "::error::$abi 签名指纹不是本机 keystore 的：$GOT"; exit 1
+            else
+              echo "$abi 指纹核对通过：$GOT"
+            fi
           done
       - name: 体积报告
         run: |
@@ -147,7 +179,7 @@ jobs:
           cd app/build/app/outputs/flutter-apk
           echo "| 文件 | 字节 | MiB |" >> "$GITHUB_STEP_SUMMARY"
           echo "| --- | ---: | ---: |" >> "$GITHUB_STEP_SUMMARY"
-          for f in molan-req-*-0.9.0.apk; do
+          for f in molan-req-*-$VER.apk; do
             [ -f "$f" ] || continue
             b=$(stat -c%s "$f")
             printf '| %s | %d | %.1f |\n' "$f" "$b" "$(echo "scale=2; $b/1048576" | bc)" >> "$GITHUB_STEP_SUMMARY"
