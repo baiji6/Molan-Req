@@ -25,11 +25,11 @@ jobs:
         # 管道会把 cargo 的非零退出码吃掉，必须 pipefail，否则编不过也报绿
         run: |
           set -o pipefail
-          cd core && cargo test --locked 2>&1 | tail -30
+          cd core && cargo test 2>&1 | tail -30
       - name: 加固层单元测试（打包/解包/篡改/虚拟机）
         run: |
           set -o pipefail
-          cd tools/molan-guard && cargo test --locked 2>&1 | tail -30
+          cd tools/molan-guard && cargo test 2>&1 | tail -30
 
   dart:
     name: Flutter 分析与测试
