@@ -67,12 +67,7 @@ fn run_js(code: &str, input: &str) -> Result<String, String> {
     let key = PropertyKey::from(js_string!("__molan_input"));
     ctx.global_object()
         .set(key, JsValue::from(JsString::from(input)), true, &mut ctx)
-        .map_err(|e| {
-            format!(
-                "注入上下文失败：{}",
-                e.to_string(&mut ctx).to_std_string_escaped()
-            )
-        })?;
+        .map_err(|e| format!("注入上下文失败：{e}"))?;
 
     let wrapped = format!(
         r#"(function () {{
@@ -90,17 +85,9 @@ fn run_js(code: &str, input: &str) -> Result<String, String> {
             }
             v.to_string(&mut ctx)
                 .map(|s| s.to_std_string_escaped())
-                .map_err(|e| {
-                    format!(
-                        "返回值读不出来：{}",
-                        e.to_string(&mut ctx).to_std_string_escaped()
-                    )
-                })
+                .map_err(|e| format!("返回值读不出来：{e}"))
         }
-        Err(e) => Err(format!(
-            "JS 执行出错：{}",
-            e.to_string(&mut ctx).to_std_string_escaped()
-        )),
+        Err(e) => Err(format!("JS 执行出错：{e}")),
     }
 }
 
@@ -126,21 +113,22 @@ fn run_py(code: &str, input: &str) -> Result<String, String> {
             .globals
             .set_item("__molan_input", vm.ctx.new_str(input).into(), vm)
             .map_err(|e| py_err(vm, &e))?;
+        // 语法错误是 LocatedError<CompileErrorType>，不是 Python 异常，单独转
         let code_obj = vm
             .compile(code, rp::compiler::Mode::Exec, "<script>".to_owned())
-            .map_err(|e| py_err(vm, &e))?;
+            .map_err(|e| format!("Python 语法错误：{e}"))?;
         vm.run_code_obj(code_obj, scope.clone())
             .map_err(|e| py_err(vm, &e))?;
         let handle = scope
             .globals
             .get_item("handle", vm)
             .map_err(|e| py_err(vm, &e))?;
-        if handle.is_none() {
+        if is_none(vm, &handle) {
             return Ok(String::new());
         }
-        let input_val: rp::PyObjectRef = vm.ctx.new_str(input).into();
+        let input_val = vm.ctx.new_str(input).into();
         let out = handle.call((input_val,), vm).map_err(|e| py_err(vm, &e))?;
-        if out.is_none() {
+        if is_none(vm, &out) {
             return Ok(String::new());
         }
         out.str(vm)
@@ -149,17 +137,22 @@ fn run_py(code: &str, input: &str) -> Result<String, String> {
     })
 }
 
+/// `None` 判断：PyObjectRef 上没有 `is_none()`，只能和 `vm.ctx.none()` 比指针。
 #[cfg(feature = "py")]
-fn py_err(
-    vm: &rustpython_vm::VirtualMachine,
-    e: &rustpython_vm::builtins::PyBaseExceptionRef,
-) -> String {
-    format!(
-        "Python 执行出错：{}",
-        e.repr(vm)
-            .map(|s| s.as_str().to_string())
-            .unwrap_or_else(|_| "未知异常".into())
-    )
+fn is_none(vm: &rustpython_vm::VirtualMachine, obj: &rustpython_vm::PyObjectRef) -> bool {
+    obj.ptr_eq(&vm.ctx.none())
+}
+
+/// 把 Python 异常转成人话。异常对象统一走 `as_object().str(vm)`，
+/// 这样不用假设 `repr` / `to_string` 挂在哪个 trait 上。
+#[cfg(feature = "py")]
+fn py_err(vm: &rustpython_vm::VirtualMachine, e: &rustpython_vm::builtins::PyBaseExceptionRef) -> String {
+    let msg = e
+        .as_object()
+        .str(vm)
+        .map(|s| s.as_str().to_string())
+        .unwrap_or_else(|_| "未知异常".to_string());
+    format!("Python 执行出错：{msg}")
 }
 
 #[cfg(not(feature = "py"))]
