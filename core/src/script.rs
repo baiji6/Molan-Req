@@ -3,7 +3,7 @@
 //! ## 为什么不直接塞 node / python 的可执行文件
 //!
 //! Android 上应用进程 `exec` 私人目录里的二进制，API 29+ 之后基本被堵死
-//! （W^X + SELinux），系统镜像里也没有 `libpython`。所以「内置」只有一条路：
+//! （W^X + SELinux），系统镜像里也没有可用的 `libpython`。所以「内置」只有一条路：
 //! 把解释器**编进核心自己**，脚本在核心进程内跑，直接交换 JSON。
 //!
 //! 两个引擎都是纯 Rust：JS 用 `boa_engine`（约 +1.5 MB），
@@ -100,6 +100,21 @@ fn run_js(_code: &str, _input: &str) -> Result<String, String> {
 // Python（rustpython）
 // ---------------------------------------------------------------------------
 
+/// 包在用户脚本外面的驱动代码。
+///
+/// 之所以把「找 handle、判空、json.dumps」全放进 Python 里做：Rust 侧就不用碰
+/// `PyObjectRef` 的 None 判断和对象内省（各版本 API 差异大，编不过就是编不过），
+/// 只剩一次 `str()`。`__molan_out` 是 `None` 或 JSON 字符串。
+#[cfg(feature = "py")]
+const PY_DRIVER: &str = r#"
+__molan_out = None
+if 'handle' in dir():
+    __molan_r = handle(__molan_input)
+    if __molan_r is not None:
+        import json as __molan_json
+        __molan_out = __molan_json.dumps(__molan_r, ensure_ascii=False)
+"#;
+
 #[cfg(feature = "py")]
 fn run_py(code: &str, input: &str) -> Result<String, String> {
     use rustpython_vm as rp;
@@ -113,40 +128,36 @@ fn run_py(code: &str, input: &str) -> Result<String, String> {
             .globals
             .set_item("__molan_input", vm.ctx.new_str(input).into(), vm)
             .map_err(|e| py_err(vm, &e))?;
+        let full = format!("{code}\n{PY_DRIVER}");
         // 语法错误是 LocatedError<CompileErrorType>，不是 Python 异常，单独转
         let code_obj = vm
-            .compile(code, rp::compiler::Mode::Exec, "<script>".to_owned())
+            .compile(&full, rp::compiler::Mode::Exec, "<script>".to_owned())
             .map_err(|e| format!("Python 语法错误：{e}"))?;
         vm.run_code_obj(code_obj, scope.clone())
             .map_err(|e| py_err(vm, &e))?;
-        let handle = scope
+        let out = scope
             .globals
-            .get_item("handle", vm)
+            .get_item("__molan_out", vm)
             .map_err(|e| py_err(vm, &e))?;
-        if is_none(vm, &handle) {
-            return Ok(String::new());
-        }
-        let input_val = vm.ctx.new_str(input).into();
-        let out = handle.call((input_val,), vm).map_err(|e| py_err(vm, &e))?;
-        if is_none(vm, &out) {
-            return Ok(String::new());
-        }
-        out.str(vm)
+        let text = out
+            .str(vm)
             .map(|s| s.as_str().to_string())
-            .map_err(|e| py_err(vm, &e))
+            .map_err(|e| py_err(vm, &e))?;
+        if text == "None" {
+            Ok(String::new())
+        } else {
+            Ok(text)
+        }
     })
 }
 
-/// `None` 判断：PyObjectRef 上没有 `is_none()`，只能和 `vm.ctx.none()` 比指针。
+/// 把 Python 异常转成人话（`PyBaseException.__str__`）。
 #[cfg(feature = "py")]
-fn is_none(vm: &rustpython_vm::VirtualMachine, obj: &rustpython_vm::PyObjectRef) -> bool {
-    obj.ptr_eq(&vm.ctx.none())
-}
-
-/// 把 Python 异常转成人话。异常对象统一走 `as_object().str(vm)`，
-/// 这样不用假设 `repr` / `to_string` 挂在哪个 trait 上。
-#[cfg(feature = "py")]
-fn py_err(vm: &rustpython_vm::VirtualMachine, e: &rustpython_vm::builtins::PyBaseExceptionRef) -> String {
+fn py_err(
+    vm: &rustpython_vm::VirtualMachine,
+    e: &rustpython_vm::builtins::PyBaseExceptionRef,
+) -> String {
+    use rustpython_vm::AsObject;
     let msg = e
         .as_object()
         .str(vm)
@@ -194,5 +205,33 @@ mod tests {
     fn js_syntax_error_is_reported() {
         let e = run("js", "function handle( {", "{}").unwrap_err();
         assert!(e.contains("JS 执行出错"), "{e}");
+    }
+
+    #[cfg(feature = "py")]
+    #[test]
+    fn py_script_reads_input_and_returns_patch() {
+        let code = r#"
+import json
+
+def handle(ctx):
+    c = json.loads(ctx)
+    return {"url": c["url"] + "&py=1"}
+"#;
+        let input = r#"{"url":"https://a.b/c","method":"GET"}"#;
+        let out = run("py", code, input).unwrap();
+        assert!(out.contains("&py=1"), "{out}");
+    }
+
+    #[cfg(feature = "py")]
+    #[test]
+    fn py_script_without_handle_returns_empty() {
+        assert_eq!(run("py", "x = 1 + 1", "{}").unwrap(), "");
+    }
+
+    #[cfg(feature = "py")]
+    #[test]
+    fn py_syntax_error_is_reported() {
+        let e = run("py", "def handle(:", "{}").unwrap_err();
+        assert!(e.contains("Python 语法错误"), "{e}");
     }
 }
