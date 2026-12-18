@@ -66,6 +66,14 @@ extension CoreApiExtra on CoreApi {
 
   Future<Map<String, dynamic>> tool(Map<String, dynamic> req0) => _postJson('/api/tools', req0);
 
+  /// 在核心进程里跑一段 JS / Python，拿回 `handle()` 的返回值。
+  Future<Map<String, dynamic>> script(String lang, String code, String input) =>
+      _postJson('/api/script/run', {'lang': lang, 'code': code, 'input': input});
+
+  /// 内置解释器状态：source 是 bundled / embedded / missing。
+  Future<Map<String, dynamic>> runtimes() async =>
+      jsonDecode(await _read('GET', '/api/runtimes')) as Map<String, dynamic>;
+
   Future<Map<String, dynamic>> storageConfig() async =>
       jsonDecode(await _read('GET', '/api/storage')) as Map<String, dynamic>;
 

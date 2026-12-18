@@ -432,19 +432,43 @@ class _SettingsPageState extends State<SettingsPage> {
           else if (_runtimes.isEmpty)
             Row(children: [
               const Expanded(
-                child: Text('核心没连上，读不到运行时（Python / Node.js 内置包在 1.0 里随包装）',
+                child: Text('核心没连上，读不到运行时状态',
                     style: TextStyle(color: MolanTheme.textDim, fontSize: 12)),
               ),
               TextButton(onPressed: _busy ? null : _load, child: const Text('重试')),
             ])
-          else
-            ..._runtimes.entries.map((e) => Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(
-                    '${e.key}：${(e.value as Map)['version']}（${(e.value as Map)['source']}）',
-                    style: const TextStyle(fontSize: 12),
+          else ...[
+            ..._runtimes.entries.map((e) {
+              final m = e.value as Map;
+              final src = '${m['source']}';
+              final tag = switch (src) {
+                'embedded' => '内置（进程内）',
+                'bundled' => '随包可执行文件',
+                _ => '未内置',
+              };
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(children: [
+                  Icon(
+                    src == 'missing' ? Icons.remove_circle_outline : Icons.check_circle_outline,
+                    size: 13,
+                    color: src == 'missing' ? MolanTheme.danger : MolanTheme.mint,
                   ),
-                )),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text('${e.key} · ${m['version']}　$tag',
+                        style: const TextStyle(fontSize: 12)),
+                  ),
+                ]),
+              );
+            }),
+            const SizedBox(height: 4),
+            const Text(
+              '两个解释器都编进了核心本身（JS 用 boa、Python 用 RustPython），'
+              '手机上不需要任何外部程序；「工具 → 脚本 JS/Python」里可以直接跑。',
+              style: TextStyle(fontSize: 11, color: MolanTheme.textDim),
+            ),
+          ],
         ]),
         _card('根证书', [
           const Text(

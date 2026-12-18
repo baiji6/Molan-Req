@@ -16,6 +16,7 @@ pub mod proxy;
 pub mod record;
 pub mod replay;
 pub mod rules;
+pub mod script;
 pub mod storage;
 pub mod tools;
 

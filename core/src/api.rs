@@ -412,27 +412,104 @@ async fn handle(sock: TcpStream, store: Arc<Store>, ca: Arc<Ca>, data_dir: Arc<P
         }
         ("GET", "/api/runtimes") => {
             let mut out = serde_json::Map::new();
-            for (name, rel) in [("node", "runtime/node/bin/node"), ("python", "runtime/python/bin/python3")] {
+            for (name, rel) in [
+                ("node", "runtime/node/bin/node"),
+                ("python", "runtime/python/bin/python3"),
+            ] {
                 let exe_dir = std::env::current_exe()
                     .ok()
                     .and_then(|p| p.parent().map(|d| d.to_path_buf()))
                     .unwrap_or_default();
+                // 1) 核心旁边放了真解释器就用它（桌面版可以这么放）
                 let candidate = exe_dir.join(rel);
-                let (bin, source) = if candidate.exists() {
-                    (candidate, "bundled")
-                } else {
-                    (PathBuf::from(name), "system")
-                };
-                let ver = std::process::Command::new(&bin)
-                    .arg("--version")
-                    .output()
-                    .ok()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "未安装".into());
-                out.insert(name.to_string(), serde_json::json!({ "source": source, "path": bin.display().to_string(), "version": ver }));
+                if candidate.exists() {
+                    let ver = std::process::Command::new(&candidate)
+                        .arg("--version")
+                        .output()
+                        .ok()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "版本未知".into());
+                    out.insert(
+                        name.to_string(),
+                        serde_json::json!({
+                            "source": "bundled",
+                            "path": candidate.display().to_string(),
+                            "version": ver,
+                        }),
+                    );
+                    continue;
+                }
+                // 2) 进程内解释器：手机上没有可执行文件、也 exec 不了，只有这条路
+                if crate::script::available(name) {
+                    out.insert(
+                        name.to_string(),
+                        serde_json::json!({
+                            "source": "embedded",
+                            "path": "in-process",
+                            "version": crate::script::version(name),
+                        }),
+                    );
+                    continue;
+                }
+                out.insert(
+                    name.to_string(),
+                    serde_json::json!({ "source": "missing", "path": "", "version": "未内置" }),
+                );
             }
             (200, "application/json", serde_json::Value::Object(out).to_string())
+        }
+        ("POST", "/api/script/run") => {
+            // 进程内跑一小段 JS / Python，回传 handle() 的返回值。
+            let text = String::from_utf8_lossy(&req_body).to_string();
+            let req: serde_json::Value =
+                serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            let lang = req.get("lang").and_then(|x| x.as_str()).unwrap_or("js");
+            let code = req.get("code").and_then(|x| x.as_str()).unwrap_or("");
+            let input = req.get("input").and_then(|x| x.as_str()).unwrap_or("{}");
+            if code.trim().is_empty() {
+                (
+                    400u16,
+                    "application/json",
+                    serde_json::json!({ "ok": false, "error": "脚本是空的" }).to_string(),
+                )
+            } else if !crate::script::available(lang) {
+                (
+                    400u16,
+                    "application/json",
+                    serde_json::json!({
+                        "ok": false,
+                        "error": format!("这个构建没带 {lang} 解释器"),
+                    })
+                    .to_string(),
+                )
+            } else {
+                let t0 = std::time::Instant::now();
+                let ms = t0.elapsed().as_millis() as u64;
+                match crate::script::run(lang, code, input) {
+                    Ok(out) => (
+                        200u16,
+                        "application/json",
+                        serde_json::json!({
+                            "ok": true,
+                            "output": out,
+                            "durationMs": ms,
+                            "engine": crate::script::version(lang),
+                        })
+                        .to_string(),
+                    ),
+                    Err(e) => (
+                        400u16,
+                        "application/json",
+                        serde_json::json!({
+                            "ok": false,
+                            "error": e,
+                            "durationMs": ms,
+                        })
+                        .to_string(),
+                    ),
+                }
+            }
         }
         ("POST", "/api/tools") => {
             let text = String::from_utf8_lossy(&req_body).to_string();

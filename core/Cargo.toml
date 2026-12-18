@@ -39,3 +39,15 @@ uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
 # 跨平台取随机数：Android/Windows 上都没有 /dev/urandom
 getrandom = "0.2"
+# 进程内 JS 引擎（Node 那一路）：纯 Rust，Android 上没有可执行文件也能跑脚本
+boa_engine = { version = "0.20", optional = true }
+# 进程内 Python 解释器：纯 Rust 实现，不依赖 libpython、也不起子进程
+rustpython-vm = { version = "0.4", optional = true }
+# 只要纯 Rust 的 stdlib：ssl / bz2 / zlib 那几个特性都会去链系统库，Android 上编不过
+rustpython-stdlib = { version = "0.4", optional = true }
+
+[features]
+# 默认只带 JS：Python 一侧编译更重，单列成 py 特性，编不过时能单独关掉
+default = ["js", "py"]
+js = ["dep:boa_engine"]
+py = ["dep:rustpython-vm", "dep:rustpython-stdlib"]

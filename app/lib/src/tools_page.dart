@@ -22,6 +22,8 @@ const _ops = <_ToolOp>[
   _ToolOp('uuid', 'UUID', needsMode: false),
   _ToolOp('timestamp', '时间戳', needsMode: false),
   _ToolOp('jwt', 'JWT', needsMode: false),
+  // 核心进程内自带的 JS / Python 解释器，当工具用
+  _ToolOp('script', '脚本 JS/Python', needsMode: false),
 ];
 
 /// 编解码 / 解密工具页，布局参考 Reqable 的转换面板。
@@ -42,12 +44,23 @@ class _ToolsPageState extends State<ToolsPage> {
   final _iv = TextEditingController(text: '0f0e0d0c0b0a09080706050403020100');
 
   String _op = 'base64';
+  String _lang = 'js';
+  String _engine = '';
+  final _code = TextEditingController(text: _sampleJs);
   String _mode = 'encode';
   String _algo = 'sha256';
   String _cipher = 'cbc';
   String _output = '';
   String _error = '';
   bool _busy = false;
+
+  static const _sampleJs = 'function handle(ctx) {\n'
+      '  // ctx 是这条记录的 JSON 快照，返回什么就改什么\n'
+      '  return { url: ctx.url + "&from=script" };\n'
+      '}';
+  static const _samplePy = 'def handle(ctx):\n'
+      '    # ctx 是这条记录的 JSON 快照，返回什么就改什么\n'
+      '    return {"from": "script"}\n';
 
   _ToolOp get _current => _ops.firstWhere((o) => o.id == _op);
 
@@ -68,6 +81,25 @@ class _ToolsPageState extends State<ToolsPage> {
       if (_mode == 'decode') body['inputBase64'] = true;
     } else {
       body['text'] = _input.text;
+    }
+    if (_op == 'script') {
+      try {
+        final res = await _api.script(_lang, _code.text, _input.text);
+        setState(() {
+          if (res['ok'] == true) {
+            _output = (res['output'] as String?)?.trim() ?? '';
+            if (_output.isEmpty) _output = '（脚本没有返回值，相当于没改）';
+            _engine = '${res['engine']} · ${res['durationMs']}ms';
+          } else {
+            _error = (res['error'] ?? '执行失败').toString();
+          }
+        });
+      } catch (e) {
+        setState(() => _error = '调用失败：$e');
+      } finally {
+        setState(() => _busy = false);
+      }
+      return;
     }
     try {
       final res = await _api.tool(body);
@@ -144,6 +176,21 @@ class _ToolsPageState extends State<ToolsPage> {
                   onChanged: (v) => setState(() => _cipher = v ?? 'cbc'),
                 ),
               ],
+              if (_op == 'script') ...[
+                const SizedBox(width: 12),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'js', label: Text('JS')),
+                    ButtonSegment(value: 'py', label: Text('Python')),
+                  ],
+                  selected: {_lang},
+                  onSelectionChanged: (s) => setState(() {
+                    _lang = s.first;
+                    _code.text = _lang == 'js' ? _sampleJs : _samplePy;
+                    _engine = '';
+                  }),
+                ),
+              ],
               FilledButton.icon(
                 onPressed: _busy ? null : _run,
                 icon: const Icon(Icons.play_arrow, size: 18),
@@ -152,6 +199,37 @@ class _ToolsPageState extends State<ToolsPage> {
             ],
           ),
           const SizedBox(height: 12),
+          if (_op == 'script')
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    height: 160,
+                    child: TextField(
+                      controller: _code,
+                      maxLines: null,
+                      expands: true,
+                      textAlignVertical: TextAlignVertical.top,
+                      style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                      decoration: const InputDecoration(
+                        hintText: 'function handle(ctx) { return {...} }',
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      _engine.isEmpty
+                          ? '脚本在核心进程内跑，拿不到文件系统和网络，只能读上下文改这一条记录'
+                          : _engine,
+                      style: const TextStyle(fontSize: 11, color: MolanTheme.textDim),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (_op == 'aes')
             Padding(
               padding: const EdgeInsets.only(bottom: 10),

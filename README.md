@@ -1,7 +1,7 @@
 # Molan-Req（墨澜）
 
 用 **Flutter + Rust** 复刻 [Reqable](https://github.com/reqable/reqable-app) 的抓包调试工作台。
-当前版本 **0.9.4**，界面按平台分两套：电脑版五段式工作台，手机版底部四页签。
+当前版本 **0.9.5**，界面按平台分两套：电脑版五段式工作台，手机版底部四页签。
 0.9.0 起核心 so **不再明文进包**，改由自研加固层加密加载（见 `docs/hardening.md`）。
 
 - **Rust 核心** `core/`：MITM 代理。自签根 CA、按 SNI 现场签叶证书、HTTP/1.1 与 HTTPS 拦截、重写/Mock/拦截规则、断点暂停与改包、WebSocket 透传、结构化记录、HAR 1.2 导出、本地控制接口。
@@ -114,7 +114,7 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 仓库：https://github.com/baiji6/Molan-Req 。`.github/workflows/build.yml` 现在**只出安卓包**：
 `cargo test`（核心 + 加固）→ `flutter analyze` + `flutter test` → 交叉编译双 ABI 核心并加密 → 按 ABI 分别 `flutter build apk`（R8 + `--obfuscate` + `--split-debug-info`）→ 签名 → 打 `v*` tag 时发 Release。
 
-产物：`molan-req-arm64-v8a-0.9.4.apk`、`molan-req-armeabi-v7a-0.9.4.apk`。
+产物：`molan-req-arm64-v8a-0.9.5.apk`、`molan-req-armeabi-v7a-0.9.5.apk`。
 
 签名密钥不在仓库里，放在 Actions Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。
 
@@ -165,6 +165,34 @@ flutter run -d linux        # 或 -d windows / -d macos / -d <android 设备>
 - 单测从 41 涨到 **49 条全绿**（新增 `sync_content_length`、`parse_rsa_bits` 边界用例）。
 
 > 加固强度仍需说明：这是**能真实跑起来的实现**，不等于商用量产加固。字符串加密、控制流混淆、DEX 虚拟化在界面上标「复刻中」。
+
+## 0.9.5 变更
+
+### JS / Python 真的内置了（进程内，不是塞个可执行文件）
+
+先说为什么之前没有：Android 上应用进程 `exec` 私有目录里的二进制，API 29+
+之后基本被 W^X + SELinux 堵死，系统镜像里也没有可用的 `libpython`。所以
+「内置一个 node / python」这条路在手机上根本走不通，只能把解释器**编进核心自己**。
+
+现在两条都是纯 Rust、编进 `libmolan_core.so`：
+
+| 运行时 | 引擎 | 体积 |
+|---|---|---|
+| Node（JS） | `boa_engine` 0.20 | 约 +1.5 MB |
+| Python | `RustPython` 0.4 | 约 +12 MB |
+
+对比原来的两个候选：Chaquopy（CPython AAR）+ nodejs-mobile 约 +80 MB 且要 JNI；
+现在是零 JNI、和现有 FFI 架构一致。
+
+- 接口：`GET /api/runtimes` 的 `source` 现在会返回 `embedded`（进程内）；
+  `POST /api/script/run`，body `{"lang":"js","code":"…","input":"{…}"}`，
+  回 `output` / `durationMs` / `engine`。
+- 脚本约定：`function handle(ctx)` / `def handle(ctx)`，`ctx` 是记录快照 JSON，
+  返回值就是「要改的字段」。拿不到文件系统、网络、子进程，超时 1.5 s 直接丢弃。
+- 界面：`工具 → 脚本 JS/Python`，左右两栏是上下文和输出，切语言会换示例代码；
+  「我的 → 内置运行时」会显示 `内置（进程内）` 和版本。
+
+编译上把 Python 单列成 `py` 特性：万一某个目标 ABI 编不过，可以只关它不影响出货。
 
 ## 0.9.4 变更
 
